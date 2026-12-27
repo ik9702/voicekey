@@ -327,7 +327,7 @@ class Board : Float {
   Border Ringed(Card card, double size) {
     var band = Band(card.Session, size);
     if (card.Look != Look.Work) return band;
-    double wide = Math.Round(size * 0.85), thick = size / 7;
+    double wide = size * 0.76, thick = size / 8; // 숫자와 영문 대문자의 높이
     Func<System.Windows.Shapes.Ellipse> circle = () => new System.Windows.Shapes.Ellipse { Width = wide, Height = wide, Stroke = Dark, StrokeThickness = thick };
     var turn = new RotateTransform();
     var track = circle(); track.Opacity = 0.25;
@@ -339,7 +339,7 @@ class Board : Float {
     ring.Children.Add(track); ring.Children.Add(arc);
     var name = band.Child;
     band.Child = null;
-    band.Child = Row(name, Gap(ring, 10));
+    band.Child = Row(name, Gap(ring, size / 2, size * 0.15)); // 글자는 줄 가운데보다 조금 아래에 있어서 고리도 그만큼 내린다
     live.Add(() => {
       arc.Visibility = card.Follower.Status.StartsWith("질문") || Prompt.Asks(card.Session) ? Visibility.Hidden : Visibility.Visible;
       if (SystemParameters.ClientAreaAnimation) turn.Angle = (Environment.TickCount & int.MaxValue) % 1000 * 0.36; // Windows에서 애니메이션을 끈 사람에게는 돌지 않는다
