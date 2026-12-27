@@ -283,7 +283,7 @@ class Board : Float {
     else { card.Unread = true; Render(); }
   }
   Card Next(Card but) { return cards.FirstOrDefault(c => c != but && c.Unread) ?? cards.FirstOrDefault(c => c != but && c.Answered); }
-  // 짧게 누를 때마다 보던 답을 닫고 다음 답을 연다. 답이 하나도 없으면 false.
+  // 보던 답을 닫고 다음 답을 연다. 접힌 답이면 먼저 펼친다. 답이 하나도 없으면 false.
   public bool NextAnswer() {
     if (selected != null && selected.Answered && Folded(selected)) { selected.Since = DateTime.UtcNow; Render(); return true; } // 접혀서 못 봤을 수 있으니 먼저 펼친다
     var closing = selected != null && selected.Answered ? selected : null;
@@ -477,7 +477,7 @@ class Board : Float {
     var words = Lines(text, 20, Fore, 8);
     words.FontWeight = FontWeights.SemiBold;
     all.Children.Add(Strip(Ink, 17, 9, Row(words, Gap(Cross(card), 8, 0, -12))));
-    var hint = Gap(Strip(Ink, 16, 6, Row(Text(more ? "▾ 눌러서 전체 보기" : "", 14, Hue(card.Session)), Gap(Text(Next(card) == null ? "키를 짧게 누르면 닫기" : "키를 짧게 누르면 다음 답변", 14, Dim), more ? 16 : 0))), 0, 3);
+    var hint = Gap(Strip(Ink, 16, 6, Row(Text(more ? "▾ 눌러서 전체 보기" : "", 14, Hue(card.Session)), Gap(Text(Hint(card), 14, Dim), more ? 16 : 0))), 0, 3);
     all.Children.Add(hint);
     if (more) {
       all.Cursor = Cursors.Hand;
@@ -486,6 +486,7 @@ class Board : Float {
     return all;
   }
 
+  string Hint(Card card) { return "키를 짧게 누르면 이어 쓰기  ·  한 번 더 누르면 " + (Next(card) == null ? "닫기" : "다음 답변"); }
   // 답변. 결론이 먼저 크게, 내가 한 말은 끝에 조용히.
   UIElement Article(Card card) {
     var all = new StackPanel { Margin = new Thickness(0, 0, 0, 14), Width = Wide + 20, HorizontalAlignment = HorizontalAlignment.Left };
@@ -496,7 +497,7 @@ class Board : Float {
       live.Add(() => now.Text = card.Now);
       bar.Children.Add(now);
     }
-    if (Next(card) == null) bar.Children.Add(Gap(Text("짧게 누르면 닫기", 14, Dim), 16));
+    if (card.Look != Look.Work) bar.Children.Add(Gap(Text(Hint(card), 14, Dim), 16));
     bar.Children.Add(Cross(card));
     all.Children.Add(Strip(Ink, 0, 0, bar));
     var text = card.Follower.Answer;
@@ -601,6 +602,8 @@ class Slider : Float {
     TextWrapping = TextWrapping.Wrap, MinWidth = 420, MaxWidth = 760, MaxLines = 3 };
   List<Agent> items = new List<Agent> { null };
   int at;
+  string[] reply; // 떠 있는 답변에 이어 쓰는 중이면 그 에이전트. 다른 것을 고르기 전까지만이고, 평소 고른 곳은 바꾸지 않는다.
+  public string[] Target { get { return reply ?? Core.Target(); } }
 
   public Slider() : base(true) {
     InputMethod.SetPreferredImeState(box, InputMethodState.On);
@@ -612,11 +615,14 @@ class Slider : Float {
     Content = all;
     Deactivated += delegate { Hide(); }; // 다른 창을 누르면 닫는다
     Board.One.Resized += Below;
+    all.SizeChanged += delegate { Below(); };
     PreviewKeyDown += (s, e) => { e.Handled = Press(e.Key); };
   }
 
-  void Below() { all.Margin = new Thickness(Edge, 36 + Board.One.Tall, Edge, 0); }
-  public void Open() {
+  // 답변이 길면 화면 아래쪽에 겹쳐 놓는다
+  void Below() { all.Margin = new Thickness(Edge, Math.Min(36 + Board.One.Tall, Math.Max(36, Height - all.ActualHeight - 30)), Edge, 0); }
+  public void Open(string[] to) {
+    reply = to;
     Fit();
     Below();
     Fill(items);
@@ -630,7 +636,7 @@ class Slider : Float {
   }
   public void Fill(List<Agent> next) {
     items = next;
-    var now = Core.Target();
+    var now = Target;
     at = now == null ? 0 : items.FindIndex(a => a != null && a.Id.ToString() == now[0]);
     if (at < 0) at = items.FindIndex(a => a != null && a.Session == now[1]);
     Draw();
@@ -654,6 +660,7 @@ class Slider : Float {
   }
   void Pick(int index) {
     at = index;
+    reply = null;
     Core.Choose(items[at]);
     Draw();
   }

@@ -1,4 +1,4 @@
-// 정한 키(처음에는 Copilot 키): 길게 누르고 말하면 떠 있는 답변의 에이전트에게, 없으면 고른 Tern 세션의 에이전트에게 바로 보낸다. 짧게 누르면 답변을 하나씩 닫고, 없으면 세션을 고르고 타자로 보내는 창.
+// 정한 키(처음에는 Copilot 키): 길게 누르고 말하면 떠 있는 답변의 에이전트에게, 없으면 고른 Tern 세션의 에이전트에게 바로 보낸다. 짧게 누르면 세션을 고르고 타자로 보내는 창. 답변이 떠 있으면 거기에 이어 쓰고, 한 번 더 누르면 답변까지 닫는다.
 // 누른 채 Esc = 취소. 받아쓴 글은 2초 보여 준 뒤 보내며, 그동안 Esc를 누르면 보내지 않고 입력칸에 남긴다. 진행 상황과 답변(omp만)을 그리는 일은 View.cs가 한다. 빌드와 설치는 build.sh.
 using System;
 using System.Collections.Generic;
@@ -588,7 +588,7 @@ class App : Form {
       () => BeginInvoke((Action)Cancel));
     prompt.Answered += Reply;
     slider.Entered += text => {
-      var target = Core.Target();
+      var target = slider.Target;
       Deliver(new Card(Look.Work, target == null ? Slider.NewName : target[1], "", "", 0) { Target = target }, text);
     };
     Board.Restore();
@@ -649,7 +649,7 @@ class App : Form {
   // 짧게 누른 것이 아님이 확실해지면 듣는 중임을 보여 준다.
   void Listen() {
     hold.Stop();
-    var answering = slider.IsVisible ? null : Board.One.Reading;
+    var answering = slider.IsVisible ? slider.Target : Board.One.Reading;
     slider.Shut();
     meter = Microphone();
     var target = prompt.Writing ? prompt.Target : answering ?? Core.Target(); // 답변이 떠 있으면 그 답변에 이어 말하는 것이다
@@ -671,12 +671,18 @@ class App : Form {
     if (card != null) card.Close();
     if (prompt.IsVisible) { prompt.Put(); Choose(); }
     else if (prompt.Waiting && !slider.IsVisible) prompt.Open();
-    else if (slider.IsVisible || !Board.One.NextAnswer()) Choose();
+    else if (slider.IsVisible) {
+      slider.Shut();
+      var reading = Board.One.Reading;
+      if (from != null && reading != null && reading[1] == from[1]) Board.One.NextAnswer(); // 쓰는 사이에 새로 온 답은 닫지 않는다
+    }
+    else if (Board.One.Reading != null || !Board.One.NextAnswer()) Choose();
   }
+  string[] from; // 입력창을 열 때 떠 있던 답변의 에이전트
   // 세션을 읽는 데 1초쯤 걸려서 지난번 목록을 먼저 보여 준다.
   async void Choose() {
     if (slider.IsVisible) { slider.Shut(); return; }
-    slider.Open();
+    slider.Open(from = Board.One.Reading);
     try { await List(); }
     catch (Exception error) { slider.Shut(); Fail(null, error, null); }
   }
