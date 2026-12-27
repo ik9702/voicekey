@@ -380,8 +380,8 @@ class Board : Float {
     handle.Visibility = dark ? Visibility.Collapsed : Visibility.Visible;
     shift.X = dark ? 0 : moved.X; shift.Y = dark ? 0 : moved.Y;
     var next = Next(selected);
-    // 뜬 순서대로 쌓아서, 새 알림은 이미 있던 것 아래에 붙는다.
-    foreach (var card in cards)
+    // 뜬 순서대로 쌓아서, 새 알림은 이미 있던 것 아래에 붙는다. 같은 에이전트에게 말하는 동안에는 앞의 카드를 가려서 이름표가 둘이 되지 않게 한다. 취소하면 다시 나온다.
+    foreach (var card in cards.Where(c => c.Follower == null || !cards.Any(n => n.Follower == null && n.Session == c.Session)))
       stack.Children.Add(card.Follower == null ? Speech(card) : Folded(card) ? Fold(card) : !open || card != selected ? Follow(card, card == next) : brief != null ? Note(card, brief, more) : Article(card));
     if (!IsVisible) Show();
   }
