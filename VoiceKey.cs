@@ -1,0 +1,719 @@
+// 정한 키(처음에는 Copilot 키): 길게 누르고 말하면 떠 있는 답변의 에이전트에게, 없으면 고른 Tern 세션의 에이전트에게 바로 보낸다. 짧게 누르면 답변을 하나씩 닫고, 없으면 세션을 고르고 타자로 보내는 창.
+// 누른 채 Esc = 취소. 받아쓴 글은 2초 보여 준 뒤 보내며, 그동안 Esc를 누르면 보내지 않고 입력칸에 남긴다. 진행 상황과 답변(omp만)을 그리는 일은 View.cs가 한다. 빌드와 설치는 build.sh.
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Management;
+using System.Net.Http;
+using System.Net.Http.Headers;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Web.Script.Serialization;
+using System.Windows.Forms;
+using Json = System.Collections.Generic.Dictionary<string, object>;
+
+// Group은 Tern 세션 이름, Session은 그 안에서 이 에이전트만의 이름("세션 이름" 또는 "세션 이름 번호")
+class Agent { public string Session, Group, Title, Program; public long Id; }
+
+static class Core {
+  static readonly string TargetFile = Path.Combine(Application.StartupPath, "target.txt"); // "블록ID<탭>세션 이름"
+  static readonly HttpClient Http = new HttpClient { Timeout = TimeSpan.FromSeconds(60) };
+
+  // null이면 Home 세션에 새 에이전트를 열어 거기로 보낸다. 아무것도 고르지 않았을 때의 기본값이다. 한 번 열면 그 에이전트가 고른 것이 된다.
+  public static string[] Target() {
+    var parts = File.Exists(TargetFile) ? File.ReadAllText(TargetFile).Trim().Split('\t') : new string[0];
+    return parts.Length == 2 ? parts : null;
+  }
+  static string[] opened; // "새 세션"으로 방금 연 에이전트. 사용자가 다시 고르면 비운다.
+  static Task ready; // opened가 말을 받을 수 있게 되면 끝난다
+  static readonly SemaphoreSlim opening = new SemaphoreSlim(1);
+  public static void Choose(Agent agent) {
+    opened = null;
+    if (agent == null) File.Delete(TargetFile);
+    else File.WriteAllText(TargetFile, agent.Id + "\t" + agent.Session);
+  }
+
+  public static object Parse(string json) { return new JavaScriptSerializer { MaxJsonLength = int.MaxValue }.DeserializeObject(json); }
+  static IEnumerable<Json> List(object of, string key) { return ((object[])((Json)of)[key]).Cast<Json>(); }
+
+  public static string Dump(object value) { return new JavaScriptSerializer { MaxJsonLength = int.MaxValue }.Serialize(value); }
+
+  // 설치된 곳이나 PATH에서 찾는다. 없으면 null.
+  public static string TernPath {
+    get {
+      return new[] { @"%LOCALAPPDATA%\Programs\Tern", @"%ProgramFiles%\Tern" }.Concat((Environment.GetEnvironmentVariable("PATH") ?? "").Split(';'))
+        .Select(folder => Environment.ExpandEnvironmentVariables(folder.Trim().Trim('"')).TrimEnd('\\') + @"\tern.com").FirstOrDefault(File.Exists);
+    }
+  }
+  public static ProcessStartInfo TernStart(string args) {
+    var path = TernPath;
+    if (path == null) throw new Exception("Tern을 찾지 못했습니다. 먼저 설치해 주세요");
+    return new ProcessStartInfo(path, args) {
+      UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true,
+      StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8 };
+  }
+  static Task<string> Tern(string args) {
+    return Task.Run(() => {
+      using (var process = Process.Start(TernStart(args))) {
+        var error = process.StandardError.ReadToEndAsync();
+        var output = process.StandardOutput.ReadToEnd();
+        process.WaitForExit();
+        if (process.ExitCode != 0) throw new Exception(error.Result.Contains("no Tern is running") ? "Tern이 꺼져 있습니다" : error.Result.Trim());
+        return output;
+      }
+    });
+  }
+
+  // 셸만 떠 있는 칸은 뺀다. 거기로 보내면 말한 내용이 명령으로 실행된다.
+  public static async Task<List<Agent>> Agents() {
+    var all = (from session in List(Parse(await Tern("ls --json")), "sessions")
+               from tab in List(session, "tabs")
+               from block in List(tab, "blocks")
+               select new Agent { Session = Label(session, tab), Group = (string)session["name"], Title = (string)block["title"], Id = Convert.ToInt64(block["id"]) }).ToList();
+    var shells = await Task.WhenAll(all.Select(async agent => {
+      try { return Convert.ToUInt32(((Json)((Json)Parse(await Tern("process " + agent.Id + " --json")))["child"])["pid"]); }
+      catch { return 0u; } // 파일 블록이거나 방금 닫힌 칸
+    }));
+    // "foreground"는 에이전트가 도구를 쓰는 동안 그 자식을 가리키므로, 칸의 프로세스 아래를 모두 본다.
+    var children = await Task.Run(() => {
+      using (var query = new ManagementObjectSearcher("SELECT ProcessId, ParentProcessId, Name FROM Win32_Process"))
+        return query.Get().Cast<ManagementBaseObject>().ToLookup(p => (uint)p["ParentProcessId"],
+          p => new KeyValuePair<uint, string>((uint)p["ProcessId"], (string)p["Name"]));
+    });
+    for (var i = 0; i < all.Count; i++) all[i].Program = shells[i] == 0 ? null : FindAgent(shells[i], children);
+    var agents = all.Where(agent => agent.Program != null).ToList();
+    Number(agents);
+    return agents;
+  }
+  // 한 세션에 직접 연 에이전트가 여럿이면 둘째부터 번호를 붙인다. 탭에 이미 붙은 번호가 먼저다.
+  public static void Number(List<Agent> agents) {
+    var used = new HashSet<string>();
+    foreach (var agent in agents.OrderBy(a => a.Session == a.Group)) {
+      for (var i = 2; !used.Add(agent.Session); i++) agent.Session = agent.Group + " " + i;
+      groups[agent.Session] = agent.Group;
+    }
+  }
+  static readonly System.Collections.Concurrent.ConcurrentDictionary<string, string> groups = new System.Collections.Concurrent.ConcurrentDictionary<string, string>();
+  // 이 이름의 에이전트가 있는 세션. 아직 모르면 이름 그대로.
+  public static string Group(string name) { string group; return groups.TryGetValue(name, out group) ? group : name; }
+  static string FindAgent(uint root, ILookup<uint, KeyValuePair<uint, string>> children) {
+    var seen = new HashSet<uint> { root };
+    var queue = new Queue<uint>(seen);
+    while (queue.Count > 0)
+      foreach (var child in children[queue.Dequeue()]) {
+        if (Regex.IsMatch(child.Value, @"^(omp|claude|codex)\.exe$", RegexOptions.IgnoreCase)) return child.Value.ToLowerInvariant();
+        if (seen.Add(child.Key)) queue.Enqueue(child.Key);
+      }
+    return null;
+  }
+
+  const string Narrate = "사용자는 채팅창을 보지 않고 작은 알림창으로 진행 상황만 본다. 도구를 쓰는 일이면 단계가 바뀔 때마다 지금 무엇을 왜 하는지 쉬운 한국어 한 문장으로 먼저 알린다. 코드, 파일 경로, 명령어는 그 문장에 넣지 않는다. 도구의 i 값도 짧은 한국어로 적는다. 마지막 답은 결론 한 문장으로 시작하고, 사용자가 더 읽거나 정할 것이 없으면 그 한 문장으로 끝낸다.";
+  public static string Home { get { return Settings.Home; } }
+  // 한 세션에 연 에이전트들을 구분하는 이름. SendNew가 연 탭에는 "세션 이름 번호"가 붙어 있다.
+  static string Label(Json session, Json tab) {
+    var name = (string)session["name"];
+    var own = tab["name"] as string;
+    return own != null && own.StartsWith(name + " ") ? own : name;
+  }
+  static async Task<Follower> SendNew(string text) {
+    var home = List(Parse(await Tern("ls --json")), "sessions").FirstOrDefault(s => (string)s["name"] == Home);
+    var names = home == null ? new List<string>() : List(home, "tabs").SelectMany(t => List(t, "blocks").Select(b => Label(home, t))).ToList();
+    var number = Math.Max(2, names.Count(n => n == Home) + 1); // 앞 번호는 원래 있던 에이전트들의 것이다
+    while (names.Contains(Home + " " + number)) number++;
+    groups[Home + " " + number] = Home;
+    text = text.TrimStart('-', '@', ' '); // omp가 옵션이나 파일로 읽지 않게
+    var follower = await Task.Run(() => new Follower(Home + " " + number, text));
+    // 말에 든 $()나 ;가 명령으로 실행되지 않게 감싸는 일은 Tern이 한다.
+    var folder = Settings.Folder.TrimEnd('\\');
+    if (folder.EndsWith(":")) folder += "\\."; // "C:\"의 끝 \는 뒤 따옴표를 삼킨다
+    var made = (Json)Parse(await Tern("new " + (home == null ? "session" : "tab") + " \"" + Home + "\" --json --cwd \"" + folder + "\" -- omp --append-system-prompt \"" + Narrate + "\" \"" + text + "\""));
+    await Tern("rename " + made["block"] + " \"" + follower.Session + "\"");
+    if (Target() == null) { // 여는 사이에 사용자가 다른 세션을 골랐으면 그대로 둔다
+      Choose(new Agent { Id = Convert.ToInt64(made["block"]), Session = follower.Session });
+      opened = Target();
+      ready = Started(follower);
+    }
+    return follower;
+  }
+  // omp가 켜지는 동안 넣은 글은 사라질 수 있어서, 첫 말이 기록에 적힐 때까지 기다린다.
+  static async Task Started(Follower follower) {
+    for (var i = 0; i < 100 && !follower.Found; i++) await Task.Delay(200);
+  }
+
+  // 답변을 따라갈 Follower를 돌려준다. 기록 형식을 모르는 claude, codex는 null.
+  public static async Task<Follower> Send(string[] target, string text) {
+    text = Regex.Replace(text, @"\s+", " ").Replace('"', '\'').TrimEnd('\\');
+    if (target == null) {
+      // 앞서 한 말이 새 에이전트를 여는 동안 이어서 말했으면 그 에이전트로 보낸다.
+      await opening.WaitAsync();
+      try {
+        target = opened;
+        if (target == null) return await SendNew(text);
+      } finally { opening.Release(); }
+    }
+    if (opened != null && opened[0] == target[0]) await ready;
+    var agents = await Agents();
+    // Tern을 다시 켜서 ID가 바뀌었으면 이름으로 찾는다.
+    var to = agents.FirstOrDefault(a => a.Id.ToString() == target[0])
+      ?? agents.FirstOrDefault(a => a.Session == target[1]);
+    if (to == null && target[1].StartsWith(Home + " ")) { // 우리가 연 에이전트를 닫았으면 새로 연다
+      var now = Target();
+      if (now != null && now[0] == target[0]) Choose(null);
+      return await Send(null, text);
+    }
+    if (to == null) throw new Exception("'" + target[1] + "' 세션에 실행 중인 에이전트가 없습니다");
+    // 질문 창이 떠 있을 때 Enter를 보내면 선택지를 골라 버린다. Tern 창이 없으면 이 상태는 알 수 없다.
+    var states = ((object[])Parse(await Tern("agents --all-windows --json"))).Cast<Json>();
+    if (states.Any(s => Convert.ToInt64(s["pane"]) == to.Id && (string)s["state"] == "waiting_input"))
+      throw new Exception("'" + to.Session + "' 세션이 질문에 대한 답을 기다리는 중입니다");
+    var follower = to.Program == "omp.exe" ? await Task.Run(() => new Follower(to.Session, text)) : null;
+    await Tern("send " + to.Id + " paste \"" + text + "\"");
+    await Tern("send " + to.Id + " keys Enter");
+    return follower;
+  }
+
+  // 이 칸의 에이전트가 기다리는 질문. 기록에서 찾지 못하면 null.
+  public static async Task<Question> Asked(long pane) {
+    var agents = Agents();
+    var agent = ((object[])Parse(await Tern("agents --all-windows --json"))).Cast<Json>().FirstOrDefault(a => Convert.ToInt64(a["pane"]) == pane);
+    var file = agent == null ? null : agent["omp_session_file"] as string;
+    if (file == null) return null;
+    var name = (await agents).Where(a => a.Id == pane).Select(a => a.Session).FirstOrDefault() ?? "에이전트";
+    return await Task.Run(() => Question.Load(pane, name, file));
+  }
+  // 승인 창은 Enter가 승인, 아래 화살표 다음 Enter가 거부다. 정말 그렇게 처리됐는지 기록으로 확인한다.
+  public static async Task Approve(Question question, bool yes) {
+    if (!await Task.Run(() => question.Pending())) throw new Exception("이미 처리된 요청입니다");
+    if (!yes) await Tern("send " + question.Pane + " keys Down");
+    await Tern("send " + question.Pane + " keys Enter");
+    bool? result = null;
+    for (var i = 0; i < 12 && result == null; i++) { await Task.Delay(300); result = await Task.Run(() => question.Approved()); }
+    if (result == null) throw new Exception("답이 전달되지 않았습니다. Tern에서 확인해 주세요");
+    if (result != yes) throw new Exception(result == true ? "거부하려 했지만 승인됐습니다. Tern에서 확인해 주세요" : "승인하려 했지만 거부됐습니다. Tern에서 확인해 주세요");
+  }
+  // 양식에는 밖에서 답을 넣을 수 없어서, 양식을 닫고 답은 이어지는 말로 보낸다.
+  public static async Task CloseForm(Question question) {
+    for (var i = 0; i < 6; i++) {
+      if (!await Task.Run(() => question.Pending())) { await Task.Delay(500); return; }
+      await Tern("send " + question.Pane + " keys Escape");
+      await Task.Delay(800);
+    }
+    throw new Exception("질문 창을 닫지 못했습니다. Tern에서 답해 주세요");
+  }
+  [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr window);
+  public static async Task Visit(long pane) {
+    await Tern("focus " + pane);
+    foreach (var process in Process.GetProcessesByName("tern")) if (process.MainWindowHandle != IntPtr.Zero) SetForegroundWindow(process.MainWindowHandle);
+  }
+
+  // 지금 일하는 에이전트들의 세션 이름
+  public static async Task<List<string>> Busy() {
+    var agents = Agents();
+    var states = ((object[])Parse(await Tern("agents --all-windows --json"))).Cast<Json>().Where(s => (string)s["state"] == "working").Select(s => Convert.ToInt64(s["pane"])).ToList();
+    return (await agents).Where(a => states.Contains(a.Id)).Select(a => a.Session).Distinct().ToList();
+  }
+
+  public static async Task<string> Transcribe(byte[] wav) {
+    var server = Settings.Dictation();
+    if (server == null) throw new Exception("받아쓰기 서버가 없습니다. 트레이 아이콘의 설정에서 주소를 적어 주세요");
+    var form = new MultipartFormDataContent();
+    form.Add(new StringContent(server[2]), "\"model\"");
+    form.Add(new StringContent(Settings.Language), "\"language\"");
+    var audio = new ByteArrayContent(wav);
+    audio.Headers.ContentType = new MediaTypeHeaderValue("audio/wav");
+    form.Add(audio, "\"file\"", "\"voice.wav\"");
+    var request = new HttpRequestMessage(HttpMethod.Post, server[0] + "/audio/transcriptions") { Content = form };
+    if (server[1] != "") request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", server[1]);
+    HttpResponseMessage response;
+    try { response = await Http.SendAsync(request); }
+    catch (Exception) { throw new Exception("받아쓰기 서버에 연결되지 않습니다"); }
+    var body = await response.Content.ReadAsStringAsync();
+    if (!response.IsSuccessStatusCode) throw new Exception("받아쓰기 실패 (" + (int)response.StatusCode + ")");
+    var text = ((string)((Json)Parse(body))["text"]).Trim();
+    return text.Any(char.IsLetterOrDigit) ? text : "";
+  }
+}
+
+// omp 세션 기록에서 보낸 말을 찾아 그 뒤를 따라간다. 기록은 Tern 창이 없어도 쓰인다.
+class Follower {
+  static readonly string Root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".omp", "agent", "sessions");
+  readonly Dictionary<string, long> read = new Dictionary<string, long>();
+  string file; // 보낸 말이 적힌 기록. 앞선 작업에 밀려 있으면 아직 없다.
+  public readonly string Session, Text;
+  public readonly DateTime Sent; // UTC
+  DateTime finished;
+  readonly List<string> notes = new List<string>();
+  public string Status = "", Answer;
+  public string[] Steps = new string[0]; // 에이전트가 일하면서 적은 설명의 마지막 네 개. 끝이 지금 하는 일이다.
+  public bool Working = true, Ended;
+  public bool Found { get { return file != null; } }
+  public TimeSpan Took { get { return (Working ? DateTime.UtcNow : finished) - Sent; } }
+
+  // 보내기 전에 만들어야 한다. 이때의 파일 끝 뒤에 적힌 것만 읽는다.
+  public Follower(string session, string text) {
+    Session = session; Text = text; Sent = DateTime.UtcNow;
+    foreach (var path in Files()) read[path] = new FileInfo(path).Length;
+  }
+  // 프로그램이 다시 켜졌을 때: 보낸 뒤로 바뀐 기록을 처음부터 읽어 그 말을 다시 찾는다.
+  public Follower(string session, string text, DateTime sent) {
+    Session = session; Text = text; Sent = sent;
+    foreach (var path in Files()) { var info = new FileInfo(path); if (info.LastWriteTimeUtc < sent) read[path] = info.Length; }
+  }
+  static DateTime Time(Json entry) {
+    DateTime time;
+    return DateTime.TryParse(Get(entry, "timestamp"), CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal, out time) ? time : DateTime.UtcNow;
+  }
+  static IEnumerable<string> Files() { return Directory.EnumerateDirectories(Root).SelectMany(d => Directory.EnumerateFiles(d, "*.jsonl")); }
+
+  public void Poll() {
+    foreach (var path in file != null ? new[] { file } : Files().ToArray()) {
+      foreach (var line in Added(path)) {
+        Json entry;
+        try { entry = Core.Parse(line) as Json; } catch (ArgumentException) { continue; }
+        if (entry == null) continue;
+        if (file != null) Take(entry);
+        else if (IsUser(entry) && Time(entry) >= Sent && Regex.Replace(TextOf((Json)entry["message"]), @"\s+", " ").Contains(Text)) file = path;
+        if (Ended) return;
+      }
+      if (file != null) return;
+    }
+  }
+
+  string[] Added(string path) {
+    long from;
+    read.TryGetValue(path, out from);
+    try {
+      if (new FileInfo(path).Length == from) return new string[0];
+      using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete)) {
+        if (stream.Length < from) { from = 0; file = null; } // 파일을 새로 썼다: 보낸 말부터 다시 찾는다
+        var bytes = new byte[stream.Length - from];
+        stream.Position = from;
+        var size = 0;
+        for (int n; size < bytes.Length && (n = stream.Read(bytes, size, bytes.Length - size)) > 0;) size += n;
+        var whole = Array.LastIndexOf(bytes, (byte)'\n', Math.Max(size - 1, 0)) + 1; // 마지막 줄은 아직 쓰는 중일 수 있다
+        read[path] = from + whole;
+        return Encoding.UTF8.GetString(bytes, 0, whole).Split(new[] { '\n' }, StringSplitOptions.RemoveEmptyEntries);
+      }
+    } catch (IOException) { return new string[0]; }
+  }
+
+  public static string Get(Json of, string key) { object value; return of.TryGetValue(key, out value) ? value as string ?? "" : ""; }
+  static bool IsUser(Json entry) { return Get(entry, "type") == "message" && Get((Json)entry["message"], "role") == "user"; }
+  static string TextOf(Json message) {
+    var parts = message["content"] as object[];
+    return parts == null ? Get(message, "content")
+      : string.Join("\n\n", parts.Cast<Json>().Where(p => Get(p, "type") == "text").Select(p => Get(p, "text").Trim()).Where(t => t != ""));
+  }
+
+  void Take(Json entry) {
+    if (Get(entry, "type") == "custom") {
+      var data = entry.ContainsKey("data") ? entry["data"] as Json : null;
+      if (Get(entry, "customType") == "tool_execution_start" && data != null)
+        Status = Get(data, "toolName") == "ask" ? "질문에 답을 기다리는 중" : Get(data, "intent");
+      if (Get(entry, "customType") == "session_exit" && Working) { Working = false; finished = Time(entry); Answer = "세션이 종료됐습니다."; }
+    }
+    if (Get(entry, "type") != "message") return;
+    if (IsUser(entry)) { Ended = !Working; return; } // 답이 끝난 뒤의 새 말은 이 카드의 일이 아니다
+    var message = (Json)entry["message"];
+    Status = "";
+    if (Get(message, "role") != "assistant") return;
+    var stop = Get(message, "stopReason");
+    Working = stop == "toolUse"; // 끝난 뒤에도 백그라운드 작업이 깨우면 다시 일한다
+    var text = TextOf(message);
+    if (Working) {
+      var note = Regex.Replace(text.Split('\n')[0], @"[*`#]", "").Trim();
+      if (note == "") return;
+      notes.Add(note.Length > 110 ? note.Substring(0, 109) + "…" : note);
+      Steps = notes.Skip(notes.Count - 4).ToArray();
+      return;
+    }
+    finished = Time(entry);
+    if (stop == "error" || stop == "aborted") text = (text + "\n\n" + (stop == "error" ? "오류: " + Get(message, "errorMessage") : "중단됐습니다.")).Trim();
+    else if (text == "") text = "(글로 된 답변이 없습니다)";
+    Answer = Answer == null ? text : Answer + "\n\n────────\n\n" + text; // 후속 보고가 답변을 덮지 않게
+  }
+}
+
+enum Look { Listen, Wait, Work, Done, Error }
+
+// 말 한 번에 하나. 듣는 중 → 받아쓰는 중 → 보내기 직전 → 생각 중 → 답변을 거친다.
+class Card {
+  public const int WaitMs = 2000; // 보내기 전에 취소할 수 있는 시간
+  public string Session, State, Detail;
+  public string[] Target; // 보낼 곳
+  public Look Look;
+  public Follower Follower;
+  public bool Unread, Gone, Full; // Full: 말풍선을 눌러 답 전체를 펼쳤다
+  public event Action Closed;
+  public DateTime Since = DateTime.UtcNow; // 지금 글이 뜬 때
+  public bool Drawn; // 마지막으로 그릴 때 접혀 있었나
+  string seen;
+  // 같은 글이 30초 넘게 떠 있으면 이름만 남기고 접는다.
+  public bool Stale {
+    get {
+      if (Follower == null) return false;
+      var text = Look == Look.Done ? answer : Now;
+      if (text != seen) { seen = text; Since = DateTime.UtcNow; }
+      return (DateTime.UtcNow - Since).TotalSeconds > 30;
+    }
+  }
+  readonly Stopwatch clock = Stopwatch.StartNew();
+  int life; // 이만큼(ms) 지나면 스스로 닫힌다. 0이면 남는다.
+  string answer;
+  string[] steps;
+  bool polling;
+
+  public Card(Look look, string session, string state, string detail, int life) {
+    Session = session;
+    Look = look; State = state; Detail = detail; this.life = life;
+    Board.One.Add(this);
+  }
+  // 사용자가 이미 닫은 카드에는 아무 일도 하지 않는다.
+  public void Set(Look look, string state, string detail, int life) {
+    if (Gone) return;
+    Look = look; State = state; Detail = detail; this.life = life;
+    clock.Restart();
+    Board.One.Changed(this);
+  }
+  public void Follow(Follower follower) {
+    if (Gone) return;
+    Follower = follower;
+    Session = follower.Session;
+    Set(Look.Work, "", "", 0);
+    Board.One.Followed(this);
+  }
+  public void Close() {
+    if (Gone) return;
+    Gone = true;
+    Board.One.Remove(this);
+    if (Closed != null) Closed();
+  }
+
+  public bool Answered { get { return Follower != null && Look == Look.Done; } }
+  public bool Expired { get { return life > 0 && clock.ElapsedMilliseconds > life; } }
+  public long Beat { get { return clock.ElapsedMilliseconds; } }
+  public string Time {
+    get {
+      if (Follower == null) return clock.Elapsed.ToString(@"m\:ss");
+      var took = Follower.Took;
+      return took.TotalMinutes >= 1 ? (int)took.TotalMinutes + "분 " + took.Seconds + "초" : took.Seconds + "초";
+    }
+  }
+  // 지금 하는 일. 에이전트가 적은 설명이 없으면 쓰고 있는 도구의 제목
+  public string Now {
+    get {
+      var status = Follower.Status;
+      return Follower.Steps.Length > 0 && !status.StartsWith("질문") ? Follower.Steps.Last() : status != "" ? status : "생각 중…";
+    }
+  }
+
+  public async void Poll() {
+    if (Follower == null || Follower.Ended || polling) return;
+    polling = true;
+    try { await Task.Run((Action)Follower.Poll); } finally { polling = false; }
+    if (Gone) return;
+    var look = Follower.Working ? Look.Work : Look.Done;
+    var news = Follower.Answer != answer;
+    if (look == Look && !news && steps == Follower.Steps) return;
+    Look = look;
+    answer = Follower.Answer;
+    if (news) Full = false;
+    steps = Follower.Steps;
+    Board.One.Changed(this);
+    if (news) Board.One.Arrived(this);
+  }
+}
+
+// 화면에 나오지 않는 창. 키 신호를 받아 녹음하고 보낸다.
+class App : Form {
+  const int TapMs = 300, LimitMs = 180000;
+  readonly System.Windows.Forms.Timer limit = new System.Windows.Forms.Timer { Interval = LimitMs };
+  readonly NotifyIcon tray = new NotifyIcon { Text = "VoiceKey", Visible = true };
+  readonly KeyHook hook;
+  readonly string testWav;
+  readonly Slider slider = new Slider();
+  readonly Prompt prompt = new Prompt();
+  readonly Setup setup = new Setup();
+  Card card; // 지금 말하고 있는 카드
+  readonly System.Windows.Forms.Timer hold = new System.Windows.Forms.Timer { Interval = TapMs };
+  bool recording;
+  TaskCompletionSource<bool> waiting; // 보내기 직전인 말을 취소하는 스위치
+
+  public App(string testWav) {
+    this.testWav = testWav;
+    limit.Tick += delegate { hook.Release(); Finish(false); }; // 키를 뗀 신호를 놓쳤을 때(잠금 화면 등)
+    hold.Tick += delegate { Listen(); };
+    tray.Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
+    Preload();
+    new Guard();
+    tray.MouseUp += (sender, e) => { if (e.Button == MouseButtons.Left) Choose(); };
+    tray.ContextMenuStrip = new ContextMenuStrip();
+    tray.ContextMenuStrip.Items.Add("설정…", null, delegate { setup.Open(); });
+    tray.ContextMenuStrip.Items.Add("VoiceKey 종료", null, delegate { tray.Visible = false; System.Windows.Threading.Dispatcher.CurrentDispatcher.InvokeShutdown(); });
+    var handle = Handle; // 창을 띄우지 않아도 BeginInvoke가 되게
+    KeyHook.Use(int.Parse(Settings.Get("mods", "0")), int.Parse(Settings.Get("key", Shortcut.Copilot.ToString())));
+    Action name = () => tray.Text = "VoiceKey · " + Shortcut.Name(KeyHook.Mods, KeyHook.Code);
+    name();
+    setup.Saved += name;
+    hook = new KeyHook(
+      () => BeginInvoke((Action)Down),
+      held => BeginInvoke((Action)(() => Up(held))),
+      () => BeginInvoke((Action)Cancel));
+    prompt.Answered += Reply;
+    slider.Entered += text => {
+      var target = Core.Target();
+      Deliver(new Card(Look.Work, target == null ? Slider.NewName : target[1], "", "", 0) { Target = target }, text);
+    };
+    Board.Restore();
+    if (Settings.First) setup.Open();
+  }
+
+  // 오류는 사용자가 카드를 이미 닫았어도 알린다.
+  static void Fail(Card card, Exception error, string text) {
+    var detail = "";
+    if (!string.IsNullOrEmpty(text)) try { Clipboard.SetText(text); detail = "클립보드에 복사했습니다: " + text; } catch (ExternalException) { }
+    if (card == null || card.Gone) new Card(Look.Error, "", error.Message, detail, 6000);
+    else card.Set(Look.Error, error.Message, detail, 6000);
+  }
+
+  [DllImport("winmm.dll", CharSet = CharSet.Unicode)] static extern int mciSendString(string command, StringBuilder result, int size, IntPtr callback);
+  static void Mci(string command) {
+    var code = mciSendString(command, null, 0, IntPtr.Zero);
+    if (code != 0) throw new Exception("마이크 녹음 오류 (" + code + ")");
+  }
+
+  // 지금 마이크 소리 크기 0~1. 작은 소리도 보이게 제곱근으로 편다. MCI는 녹음 중에 크기를 알려 주지 않아서 장치에 묻는다.
+  static IMeter meter;
+  public static double Loudness() {
+    float peak;
+    return meter != null && meter.GetPeakValue(out peak) == 0 ? Math.Sqrt(peak) : 0;
+  }
+  static IMeter Microphone() {
+    IDevice device;
+    object found;
+    var id = typeof(IMeter).GUID;
+    return ((IDevices)new Devices()).GetDefaultAudioEndpoint(1, 0, out device) == 0 && device.Activate(ref id, 1, IntPtr.Zero, out found) == 0 ? (IMeter)found : null;
+  }
+  [ComImport, Guid("BCDE0395-E52F-467C-8E3D-C4579291692E")] class Devices { }
+  [ComImport, Guid("A95664D2-9614-4F35-A746-DE8DB63617E6"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)] interface IDevices {
+    [PreserveSig] int EnumAudioEndpoints(int flow, int states, out IntPtr all);
+    [PreserveSig] int GetDefaultAudioEndpoint(int flow, int role, out IDevice device);
+  }
+  [ComImport, Guid("D666063F-1587-4E43-81F1-B948E807363F"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)] interface IDevice {
+    [PreserveSig] int Activate(ref Guid id, int context, IntPtr options, [MarshalAs(UnmanagedType.IUnknown)] out object found);
+  }
+  [ComImport, Guid("C02216F6-8C67-4B5B-9D00-D008E73E0064"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)] interface IMeter {
+    [PreserveSig] int GetPeakValue(out float peak);
+  }
+
+  // 말머리가 잘리지 않게 누르자마자 녹음하고, 짧게 누른 것이었으면 버린다.
+  void Down() {
+    card = null;
+    try {
+      mciSendString("close voicekey", null, 0, IntPtr.Zero);
+      Mci("open new type waveaudio alias voicekey");
+      Mci("set voicekey time format ms bitspersample 16 channels 1 samplespersec 16000 bytespersec 32000 alignment 2");
+      Mci("record voicekey");
+      recording = true;
+      limit.Start();
+      hold.Start();
+    } catch (Exception error) { Discard(); Fail(null, error, null); }
+  }
+  // 짧게 누른 것이 아님이 확실해지면 듣는 중임을 보여 준다.
+  void Listen() {
+    hold.Stop();
+    var answering = slider.IsVisible ? null : Board.One.Reading;
+    slider.Shut();
+    meter = Microphone();
+    var target = prompt.Writing ? prompt.Target : answering ?? Core.Target(); // 답변이 떠 있으면 그 답변에 이어 말하는 것이다
+    if (prompt.IsVisible) { Board.One.Topmost = false; Board.One.Topmost = true; } // 질문 창 위로 올린다
+    var mine = card = new Card(Look.Listen, target == null ? Slider.NewName : target[1], "듣는 중", "키를 떼면 보내기  ·  Esc 취소", 0) { Target = target };
+    mine.Closed += delegate { if (recording && card == mine) Discard(); }; // × 로 닫아도 취소
+  }
+  void Discard() { recording = false; limit.Stop(); hold.Stop(); mciSendString("close voicekey", null, 0, IntPtr.Zero); }
+  void Cancel() {
+    if (!recording) { if (waiting != null) waiting.TrySetResult(true); return; }
+    Discard();
+    if (card != null) card.Set(Look.Error, "취소했습니다", "", 1000);
+  }
+  void Up(long held) {
+    if (held >= TapMs) { if (recording) Finish(true); return; }
+    Discard();
+    if (card != null) card.Close();
+    if (prompt.IsVisible) { prompt.Put(); Choose(); }
+    else if (prompt.Waiting && !slider.IsVisible) prompt.Open();
+    else if (slider.IsVisible || !Board.One.NextAnswer()) Choose();
+  }
+  // 세션을 읽는 데 1초쯤 걸려서 지난번 목록을 먼저 보여 준다.
+  async void Choose() {
+    if (slider.IsVisible) { slider.Shut(); return; }
+    slider.Open();
+    try { await List(); }
+    catch (Exception error) { slider.Shut(); Fail(null, error, null); }
+  }
+  async Task List() { slider.Fill(new Agent[] { null }.Concat(await Core.Agents()).ToList()); }
+  // 켜자마자 읽어 두면 처음 열 때부터 고를 수 있다. Tern이 아직 꺼져 있으면 열 때 다시 읽는다.
+  async void Preload() { try { await List(); } catch (Exception) { } }
+
+  async void Finish(bool send) {
+    var text = "";
+    var mine = card;
+    if (mine == null) {
+      var target = Core.Target();
+      mine = new Card(Look.Work, target == null ? Slider.NewName : target[1], "", "", 0) { Target = target };
+    }
+    var file = Path.Combine(Path.GetTempPath(), "voicekey-" + Guid.NewGuid().ToString("N") + ".wav");
+    try {
+      byte[] wav;
+      try {
+        Mci("stop voicekey");
+        Mci("save voicekey \"" + file + "\"");
+        wav = File.ReadAllBytes(testWav ?? file);
+      } finally { Discard(); File.Delete(file); }
+      mine.Set(Look.Work, "받아쓰는 중…", "", 0);
+      text = await Core.Transcribe(wav);
+      if (text == "") { mine.Set(Look.Error, "들린 말이 없습니다", "", 2000); return; }
+      if (!send) throw new Exception("3분이 넘어 보내지 않았습니다");
+      if (mine.Gone) return;
+      if (prompt.Writing && mine.Target != null && mine.Target[0] == prompt.Target[0]) { mine.Close(); prompt.Draft(text); return; }
+      mine.Set(Look.Wait, text, "Esc 취소", 0);
+      var stop = waiting = new TaskCompletionSource<bool>();
+      hook.Waiting = true;
+      var cancelled = await Task.WhenAny(stop.Task, Task.Delay(Card.WaitMs)) == stop.Task;
+      if (waiting == stop) { waiting = null; hook.Waiting = false; }
+      if (cancelled || mine.Gone) {
+        slider.Draft(text);
+        mine.Set(Look.Error, "보내지 않았습니다", "글은 입력칸에 남겨 뒀습니다. 키를 짧게 누르면 고칠 수 있습니다.", 3000);
+        return;
+      }
+    } catch (Exception error) { Fail(mine, error, text); return; }
+    Deliver(mine, text);
+  }
+  static async void Reply(Question question, string text, bool approved) {
+    var mine = new Card(Look.Work, question.Session, "보내는 중…", question.Approval ? "" : text, 0) { Target = new[] { question.Pane.ToString(), question.Session } };
+    try {
+      if (question.Approval) { await Core.Approve(question, approved); mine.Set(Look.Done, approved ? "승인했습니다" : "거부했습니다", "", 2500); return; }
+      await Core.CloseForm(question);
+    } catch (Exception error) { Fail(mine, error, question.Approval ? null : text); return; }
+    Deliver(mine, text);
+  }
+  static async void Deliver(Card mine, string text) {
+    try {
+      mine.Set(Look.Work, "보내는 중…", text, 0);
+      var follower = await Core.Send(mine.Target, text);
+      if (follower != null) mine.Follow(follower);
+      else mine.Set(Look.Done, "보냈습니다", text, 3500);
+    } catch (Exception error) { Fail(mine, error, text); }
+  }
+
+}
+
+// 콜백이 늦으면 Windows가 훅을 떼어 버리므로 전용 스레드에서 돈다.
+class KeyHook {
+  const int Escape = 0x1B, Mask = 0xE8;
+  static volatile int mods, wanted = Shortcut.Copilot;
+  public static int Mods { get { return mods; } }
+  public static int Code { get { return wanted; } }
+  public static void Use(int with, int code) { mods = with; wanted = code; }
+  [DllImport("user32.dll")] static extern short GetAsyncKeyState(int key);
+  static int Pressed() { return new[] { 0x11, 0x12, 0x10, 0x5B, 0x5C }.Where(k => GetAsyncKeyState(k) < 0).Aggregate(0, (all, k) => all | Shortcut.Modifier(k)); }
+
+  // 새로 정할 키를 받는 동안 모든 키를 여기로 돌린다. 그만두면 0을 알린다.
+  public static volatile Action<int, int> Capture;
+  static int with, last, taken, takenWith;
+  public static void Grab(Action<int, int> done) { with = last = taken = takenWith = 0; Capture = done; }
+  static void Take(int code, bool pressed) {
+    var bit = Shortcut.Modifier(code);
+    if (pressed) {
+      last = code;
+      if (bit != 0) with |= bit;
+      else if (taken == 0) { taken = code; takenWith = with; }
+      return;
+    }
+    // 뗄 때 정한다. 누를 때 정하면 이어지는 반복 신호가 새 키로 들어간다.
+    var done = Capture;
+    if (bit != 0) with &= ~bit;
+    if (taken == 0 ? bit == 0 || last != code || with != 0 : code != taken) return;
+    Capture = null;
+    done(code == Escape ? 0 : takenWith, code == Escape ? 0 : code);
+  }
+  static long injected;
+  // 사람이 아니라 프로그램이 마우스나 키보드를 움직인 마지막 때. Windows가 그런 입력에 표식을 붙인다.
+  public static DateTime Injected { get { return new DateTime(Interlocked.Read(ref injected), DateTimeKind.Utc); } }
+  static void Mark() { Interlocked.Exchange(ref injected, DateTime.UtcNow.Ticks); }
+  delegate IntPtr Proc(int code, IntPtr message, ref Key key);
+  [StructLayout(LayoutKind.Sequential)] struct Key { public int Code, Scan, Flags, Time; public IntPtr Extra; }
+  [DllImport("user32.dll", SetLastError = true)] static extern IntPtr SetWindowsHookEx(int id, Proc proc, IntPtr module, int thread);
+  [DllImport("user32.dll")] static extern IntPtr CallNextHookEx(IntPtr hook, int code, IntPtr message, ref Key key);
+  [DllImport("user32.dll")] static extern void keybd_event(byte key, byte scan, int flags, IntPtr extra);
+  [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern IntPtr GetModuleHandle(string name);
+
+  volatile bool held;
+  public volatile bool Waiting; // 보내기 직전인 말이 있다
+  readonly Proc proc, mouse; // GC가 거두지 않게 잡아 둔다
+  public bool Held { get { return held; } }
+  public void Release() { held = false; }
+
+  public KeyHook(Action down, Action<long> up, Action cancel) {
+    var since = new Stopwatch();
+    proc = (int code, IntPtr message, ref Key key) => {
+      if (code < 0) return CallNextHookEx(IntPtr.Zero, code, message, ref key);
+      if ((key.Flags & 0x10) != 0 && key.Code != Mask) Mark();
+      var pressed = (int)message == 0x100 || (int)message == 0x104;
+      if (Capture != null) { Take(key.Code, pressed); return (IntPtr)1; }
+      if (key.Code == wanted && (held || wanted == Shortcut.Copilot || Pressed() == mods)) {
+        if (pressed && !held) {
+          held = true;
+          since.Restart();
+          // Copilot 키는 Win+Shift+F23이다. F23만 삼키면 Win을 혼자 눌렀다 뗀 것이 되어 시작 메뉴가 열린다. Alt가 든 단축키도 같다.
+          keybd_event(Mask, 0, 0, IntPtr.Zero);
+          keybd_event(Mask, 0, 2, IntPtr.Zero);
+          down();
+        } else if (!pressed && held) { held = false; up(since.ElapsedMilliseconds); }
+        return (IntPtr)1;
+      }
+      if (key.Code == Escape && pressed && (held || Waiting)) { cancel(); return (IntPtr)1; }
+      return CallNextHookEx(IntPtr.Zero, code, message, ref key);
+    };
+    // 마우스 신호는 x, y, 단추, 표식 순서라서 넷째 칸이 표식이다.
+    mouse = (int code, IntPtr message, ref Key at) => {
+      if (code >= 0 && (at.Time & 1) != 0) Mark();
+      return CallNextHookEx(IntPtr.Zero, code, message, ref at);
+    };
+    new Thread(() => {
+      SetWindowsHookEx(14, mouse, GetModuleHandle(null), 0);
+      if (SetWindowsHookEx(13, proc, GetModuleHandle(null), 0) == IntPtr.Zero) {
+        MessageBox.Show("키보드 훅을 걸지 못했습니다 (" + Marshal.GetLastWin32Error() + ")", "VoiceKey");
+        Environment.Exit(1);
+      }
+      Application.Run();
+    }) { IsBackground = true }.Start();
+  }
+}
+
+static class Program {
+  [DllImport("user32.dll")] static extern bool SetProcessDPIAware();
+
+  [STAThread]
+  static int Main(string[] args) {
+    // 어느 칸에서 실행했든 창 전체를 보게 한다.
+    foreach (var name in new[] { "TERN_PANE", "TERN_WINDOW_KEY", "TERN_PANE_SOCKET" }) Environment.SetEnvironmentVariable(name, null);
+    var testWav = args.Length == 2 && args[0] == "--wav" ? args[1] : null; // 점검용: 녹음한 소리 대신 이 파일을 받아쓴다
+    bool first;
+    using (new Mutex(true, testWav == null ? "VoiceKey" : "VoiceKeyTest", out first)) {
+      if (!first) return 0;
+      SetProcessDPIAware();
+      Application.EnableVisualStyles();
+      using (new App(testWav)) System.Windows.Threading.Dispatcher.Run();
+    }
+    return 0;
+  }
+}

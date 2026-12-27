@@ -1,0 +1,185 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=1600,initial-scale=1">
+<title>VoiceKey</title>
+<style>
+*{box-sizing:border-box}
+:root{--ink:#12272f;--tray:#12242d;--mint:#89f3d3;--dim:#c0ccd2;--rule:#ffffff26}
+body{margin:0;font:15px/1.5 'Segoe UI Variable','Segoe UI','Malgun Gothic',sans-serif;color:var(--ink);letter-spacing:-.035em;word-break:keep-all}
+main{width:1600px;height:1000px;display:grid;grid-template-columns:614px 974px;grid-template-rows:296px 296px 384px;gap:12px;background:#f6f9fa;overflow:hidden}
+section{position:relative;overflow:hidden;isolation:isolate;display:flex;flex-direction:column;align-items:flex-end;justify-content:center;padding-top:40px}
+.desktop{grid-area:1/2/4/3;padding:0 0 42px}
+h2{position:absolute;left:26px;top:21px;display:flex;align-items:center;gap:12px;margin:0;font-size:15px;line-height:22px;color:#102d41;font-weight:700;letter-spacing:-.045em}
+h2 span{font:600 14px 'Segoe UI Variable','Segoe UI';letter-spacing:.025em;border-right:1px solid #385e7366;padding-right:12px}
+/* Desktop wallpaper: overlapping curved folds of blue paper. */
+.wall{position:absolute;inset:0;z-index:-1;overflow:hidden;background:radial-gradient(ellipse at 95% 18%,#f5fcfe 1%,transparent 70%),linear-gradient(146deg,#a6c9df,#dbedf8 50%,#7fb5d0)}
+.wall i{position:absolute;display:block;left:-32%;top:32%;width:142%;height:82%;border-radius:50%;transform:rotate(-36deg);background:linear-gradient(175deg,#e0fcff 0%,#78d2e9 2%,#338fc1 10%,#0c4980 26%,#072e55 55%);box-shadow:0 -2px 4px #ffffff5c,0 -24px 80px #306b9d24}
+.wall i:nth-child(2){left:-19%;top:27%;transform:rotate(-48deg);background:linear-gradient(180deg,#e4fbff,#8de4ee 1%,#45b8d5 5%,#2672ac 15%,#0c467b 33%,#07315d 45%)}
+.wall i:nth-child(3){left:-7%;top:25%;transform:rotate(-57deg);background:linear-gradient(180deg,#deffff,#a6e3ff 1%,#71beea 4%,#348dca 12%,#194a8e 23%,#082854 46%)}
+.wall i:nth-child(4){left:24%;top:6%;transform:rotate(-63deg);background:linear-gradient(180deg,#edffff,#73c1e8 3%,#275998 23%,#182f61 49%)}
+.wall i:nth-child(5){left:-35%;top:73%;width:154%;height:64%;transform:rotate(-10deg);background:linear-gradient(175deg,#b2ffff,#35bce3 4%,#06679f 22%,#053761 40%,#0f2550);box-shadow:0 -1px 3px #9ce8ff,0 -12px 80px #0a2a5299}
+.wall i:nth-child(6){left:-39%;top:79%;transform:rotate(-1deg);background:linear-gradient(188deg,#86f6ff 2%,#28b4cf 8%,#086397 17%,#082f55 38%)}
+.wall i:nth-child(7){left:-44%;top:82%;transform:rotate(11deg);background:linear-gradient(180deg,#a6faff,#45bdd9 2%,#195699 10%,#0a366f 16%,#092340 32%)}
+.crop .wall{width:870px;height:760px;top:-30px;left:-86px}
+.pending .wall{left:-172px;top:-93px}
+.writer .wall{left:-144px;top:-78px}
+svg{width:20px;height:20px;display:block;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;flex-shrink:0}
+.defs{position:absolute;width:0;height:0}
+.flex,.session,.shortcuts,.step,.row,.badge,kbd,.taskbar,.apps,.system{display:flex;align-items:center}
+.grow{flex:1}
+.dock{position:relative;overflow:hidden;border-radius:17px 0 0 17px;color:#fcfeff;background:var(--tray);box-shadow:0 18px 36px -12px #03152957,0 4px 9px #05162c1c,0 0 0 1px #e8f5ff47,inset 0 1px 0 #ffffff24}
+.session{font-size:23px;line-height:32px;font-weight:700;letter-spacing:-.055em;gap:10px}
+.session svg{width:25px;height:25px;color:var(--mint)}
+.timer{font-size:17px;font-weight:600;letter-spacing:.01em;font-variant-numeric:tabular-nums;color:var(--mint)}
+.shortcuts{gap:7px;color:var(--dim);font-size:14px;letter-spacing:-.025em}
+kbd{color:#f0f7fb;border:1px solid #ffffff45;background:#ffffff0c;justify-content:center;height:23px;min-width:33px;padding:0 6px;line-height:20px;font:500 13px 'Segoe UI Variable','Segoe UI';border-radius:5px;letter-spacing:.015em;box-shadow:inset 0 -1px 0 #ffffff24}
+.dot{margin:0 3px;color:#afbec5}
+.voice{width:478px;padding:21px 25px 19px}
+.voice .shortcuts{margin-top:20px}
+.wave{width:206px;height:44px;stroke:var(--mint);stroke-width:3.5;margin:0 21px 0 auto}
+.pending .voice{padding-bottom:23px}
+.transcript,.typing{font-size:21px;font-weight:500;line-height:32px;letter-spacing:-.05em}
+.transcript{margin:15px 0 17px}
+.countdown{position:absolute;bottom:0;right:0;left:0;height:5px;background:#394d56}
+.countdown:after{content:'';display:block;background:var(--mint);width:60%;height:100%;margin-left:auto;border-radius:3px 0 0 3px}
+.pending .timer{font-size:16px}
+.pending .timer svg{margin-right:7px;width:18px;height:18px}
+.desktop .dock{width:482px}
+.heading{padding:16px 19px 16px 23px}
+.heading .session{font-size:20px}
+.heading .session svg{width:23px;height:23px}
+.elapsed{gap:6px;font-size:14px;color:var(--dim);font-variant-numeric:tabular-nums;letter-spacing:-.02em}
+.elapsed svg{width:16px;height:16px}
+button{border:none;font:inherit;color:inherit;background:none;padding:0;display:grid;place-items:center;cursor:pointer}
+.close{width:30px;height:30px;margin-left:18px}
+.close svg{width:21px;height:21px}
+.paper{background:#fcfeff;color:var(--ink);padding:23px 25px 21px;font-size:16px;line-height:1.62;letter-spacing:-.038em}
+h1{margin:0 0 12px;letter-spacing:-.065em;font-size:25px;line-height:35px;color:#10232e}
+p{margin:0}
+.paper>p span{white-space:nowrap}
+ul{padding:0;list-style:none;margin:13px 0}
+li{display:flex;gap:10px;align-items:baseline}
+li+li{margin-top:3px}
+li:before{content:'';margin:0 0 4px 2px;width:6px;height:6px;border-radius:50%;background:#128174}
+.ask{display:flex;align-items:flex-start;gap:10px;color:#526471;margin-top:19px;border-top:1px solid #dce5e9;padding-top:16px;font-size:15px;line-height:1.58;letter-spacing:-.035em}
+.ask svg{margin-top:3px;width:17px;height:17px}
+.next{height:53px;padding:0 23px;gap:10px;font-size:15px;color:#eaf2f6}
+.next strong{color:var(--mint);font-weight:600}
+.next kbd{height:27px;min-width:35px}
+.next kbd svg{width:19px;height:19px}
+.next>svg{color:var(--mint);width:18px;margin-left:auto}
+.desktop .work,.desktop .unread{margin-top:11px;border-radius:13px 0 0 13px}
+.row{padding:0 19px;height:48px;gap:10px}
+.row .session{font-size:16px;gap:8px;white-space:nowrap;letter-spacing:-.05em}
+.row .session svg{width:19px;height:19px}
+.row>.elapsed{font-size:14px;white-space:nowrap;margin-left:auto}
+.row>svg{color:#d8e5eb;width:17px;height:17px}
+.doing{font-size:15px;color:var(--mint);letter-spacing:-.035em;white-space:nowrap;display:flex;align-items:center;gap:13px}
+.doing:before{content:'';width:1px;height:14px;background:#58707a;margin-left:3px}
+.history{display:grid;gap:8px;padding:13px 0 17px 107px;border-top:1px solid var(--rule);margin:0 20px 0 19px;position:relative}
+.step{gap:10px;font-size:15px;line-height:23px;color:var(--dim)}
+.step svg{width:17px;height:17px;color:#b0c5cc}
+.history:before{content:'';position:absolute;left:115px;top:33px;height:14px;width:1px;background:#607985}
+.desktop .unread{width:236px}
+.badge{gap:6px;background:var(--mint);color:#0d3334;border-radius:7px;min-width:43px;justify-content:center;font-weight:700;font-size:14px;height:25px}
+.badge svg{height:15px;width:15px;stroke-width:1.9}
+.unread .session svg{color:#d8e5eb}
+.unread .row{gap:14px}
+.composer{width:546px;padding:19px 19px 18px}
+.choices{display:flex;justify-content:space-between;align-items:center;font-size:15px;line-height:34px;letter-spacing:-.045em;color:#e5eef2;font-weight:600}
+.choices span{display:flex;align-items:center;gap:5px;white-space:nowrap;padding:0 6px}
+.choices svg{width:17px;height:17px}
+.choices .selected{background:var(--mint);color:#102d32;border-radius:8px;padding:0 10px;font-weight:700}
+.description{gap:7px;margin-left:102px;margin-top:8px;font-size:14px;color:var(--dim)}
+.description svg{width:15px;height:15px}
+.typing{display:flex;align-items:center;justify-content:space-between;border-top:1px solid var(--rule);margin:16px 5px 19px;padding-top:20px}
+.typing span:after{content:'';display:inline-block;vertical-align:-5px;height:25px;width:2px;margin-left:2px;background:var(--mint)}
+.typing svg{width:24px;height:24px;color:var(--mint)}
+.composer .shortcuts{margin-left:5px}
+.taskbar{position:absolute;bottom:0;left:0;right:0;height:50px;background:#e3eff9f5;border-top:1px solid #ffffff9c;justify-content:center;box-shadow:0 -1px #0b233123;letter-spacing:0}
+.apps{gap:22px}
+.apps svg{width:24px;height:24px;stroke:none}
+.system{position:absolute;right:13px;gap:7px}
+.system svg{width:17px;height:17px}
+.system svg:first-child{margin-right:10px}
+.clock{display:grid;text-align:right;margin-left:7px;font-size:12px;line-height:16px}
+</style>
+</head>
+<body>
+<svg class="defs" xmlns="http://www.w3.org/2000/svg"><defs>
+<symbol id="new" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="5"/><path d="M7.5 12h9M12 7.5v9"/></symbol>
+<symbol id="web" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9.5"/><ellipse cx="12" cy="12" rx="4.1" ry="9.5"/><path d="M3 12h18"/></symbol>
+<symbol id="time" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 6v6l3 2"/></symbol>
+<symbol id="stopwatch" viewBox="0 0 24 24"><circle cx="12" cy="14" r="8"/><path d="M10 2h4M12 6V2m6 6 2-2M12 14l3-4"/></symbol>
+<symbol id="copilot" viewBox="0 0 24 24"><path d="M2 14 5 5q.7-2 3-2h4q2 0 2.5 2l1 4.5H20q3 0 2 3.5l-3 6q-.7 2-3 2h-4q-2 0-2.5-2l-1-4.5H4q-3 0-2-3M7 21c4 0 3-11.5 7-11.5h3M17 3C13 3 14 14.5 10 14.5H7"/></symbol>
+<symbol id="expand" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+<symbol id="done" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="m7.7 12 3 3 5.8-6"/></symbol>
+<symbol id="arrow" viewBox="0 0 24 24"><path d="M4 12h16m-7-7 7 7-7 7"/></symbol>
+<symbol id="turn" viewBox="0 0 24 24"><path d="M5 4v8q0 3 3 3h12m-5-5 5 5-5 5"/></symbol>
+</defs></svg>
+<main>
+<section class="crop listen">
+<div class="wall" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+<h2><span>01</span>듣는 중</h2>
+<div class="dock voice">
+<div class="flex"><div class="session"><svg><use href="#new"/></svg>새 세션</div>
+<svg class="wave" viewBox="0 0 206 44"><path d="M3 21v2m8-6v10m8-14v18m8-12v6m8-9v12m8-20v28m8-32v36m8-28v20m8-17v14m8-9v4m8-7v10m8-16v22m8-27v32m8-36v40m8-33v26m8-19v12m8-9v6m8-8v10m8-8v6m8-13v20m8-24v28m8-23v18m8-14v10m8-8v6m8-4v2m8-2v2"/></svg>
+<span class="timer">0:04</span></div>
+<div class="shortcuts">키를 떼면 보내기 <span class="dot">·</span> <kbd>Esc</kbd> 취소</div>
+</div>
+</section>
+<section class="crop pending">
+<div class="wall" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+<h2><span>02</span>보내기 직전</h2>
+<div class="dock voice">
+<div class="flex"><div class="session grow"><svg><use href="#web"/></svg>웹사이트</div><span class="flex timer"><svg><use href="#stopwatch"/></svg>1.2초</span></div>
+<p class="transcript">첫 화면 시안을 세 개만 뽑아 줘</p>
+<div class="shortcuts"><kbd>Esc</kbd> 취소</div><div class="countdown"></div>
+</div>
+</section>
+<section class="desktop">
+<div class="wall" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+<h2><span>03</span>여러 세션과 답변</h2>
+<article class="dock answer">
+<div class="flex heading"><div class="session grow"><svg><use href="#web"/></svg>웹사이트</div><span class="flex elapsed"><svg><use href="#time"/></svg>48초</span><button class="close" aria-label="닫기"><svg viewBox="0 0 24 24"><path d="m5 5 14 14m0-14L5 19"/></svg></button></div>
+<div class="paper">
+<h1>첫 화면을 정리했습니다.</h1>
+<p>메뉴를 9개에서 4개로 줄이고 <span>가입 버튼을 오른쪽 위 하나로 합쳤습니다.</span></p>
+<ul><li>모바일 제목이 두 줄로 자연스럽게 넘어갑니다</li><li>첫 화면 로딩이 2.4초에서 1.1초로 줄었습니다</li></ul>
+<p>가격 페이지에도 같은 메뉴를 적용할까요?</p>
+<div class="ask"><svg viewBox="0 0 24 24"><circle cx="12" cy="7" r="4"/><path d="M4 21v-1a8 6 0 0 1 16 0v1Z"/></svg><p>첫 화면이 너무 복잡해 보여. 메뉴는 네 개만 남기고, 가입 버튼은 하나로 합쳐 줘. 그리고 모바일에서 글자가 잘리는 문제도 같이 고쳐 주고, 바뀐 부분을 짧게 정리해서 알려 줘.</p></div>
+</div>
+<div class="flex next"><kbd aria-label="Copilot"><svg><use href="#copilot"/></svg></kbd><span>다음 답변: <strong>회의록</strong></span><svg><use href="#arrow"/></svg></div>
+</article>
+<article class="dock work">
+<div class="row"><div class="session"><svg viewBox="0 0 24 24" style="stroke-width:2.7"><path d="M4 17v-5m5 5V5m6 12v-7m5 7V7"/></svg>데이터 분석</div><span class="doing">지역별 매출 표를 만들고 있습니다</span><span class="elapsed">1분 12초</span><svg style="transform:rotate(180deg)"><use href="#expand"/></svg></div>
+<div class="history"><div class="step"><svg><use href="#done"/></svg>지난달 주문 1,204건을 불러왔습니다</div><div class="step"><svg><use href="#done"/></svg>중복된 주문 18건을 뺐습니다</div></div>
+</article>
+<article class="dock unread"><div class="row"><div class="session grow"><svg viewBox="0 0 24 24"><rect x="5" y="3" width="15" height="18" rx="2.5"/><path d="M9 9h7m-7 4h7m-7 4h4M3 8h3m-3 8h3"/></svg>회의록</div><span class="badge"><svg viewBox="0 0 24 24"><rect x="2" y="5" width="20" height="14" rx="2.5"/><path d="m3 6 9 7 9-7"/></svg>1</span><svg><use href="#expand"/></svg></div></article>
+<div class="taskbar" aria-hidden="true">
+<div class="apps">
+<svg viewBox="0 0 24 24" fill="#037bed"><path fill="#087de2" d="M1 1h10v10H1zM13 1h10v10H13zM1 13h10v10H1zM13 13h10v10H13z"/></svg>
+<svg viewBox="0 0 24 24" style="stroke:#16232c;stroke-width:2"><circle cx="10.5" cy="10.5" r="7.8"/><path d="m16 16 5 5"/></svg>
+<svg viewBox="0 0 24 24"><rect x="6" y="3" width="17" height="14" rx="2" fill="#738493"/><rect x="1" y="8" width="17" height="13" rx="2" fill="#273039"/></svg>
+<svg viewBox="0 0 24 24"><path d="M1 5q0-2 2-2h6l3 2h9q2 0 2 2v12H1" fill="#ffa823"/><rect x="2" y="7" width="20" height="5" rx="1" fill="#fff"/><path d="M1 8h9l2 2h11v9q0 2-2 2H3q-2 0-2-2" fill="#ffcd50"/></svg>
+<svg viewBox="0 0 24 24"><path fill="#0775c7" d="M22 17A11 11 0 1 1 2 7l7 1c-4 9 6 13 13 9"/><path fill="#12b2bf" d="M1 13C1-3 24-3 23 12c-1 6-10 5-11 1 6 0 1-9-6-5Z"/><path fill="#25c48c" d="M5 4C12-3 25 3 23 12 20 5 13 3 5 4"/></svg>
+<svg viewBox="0 0 24 24"><rect x="1" y="3" width="22" height="18" rx="2" fill="#232830"/><path stroke="#fff" d="m5 8 4 4-4 4m6 0h6"/></svg>
+</div>
+<div class="system"><svg style="transform:rotate(180deg)"><use href="#expand"/></svg><svg viewBox="0 0 24 24"><path d="M2 8q10-9 20 0M5 12q7-7 14 0M8 16q4-4 8 0M11.7 19h.6"/></svg><svg viewBox="0 0 24 24"><path d="M3 9h4l5-5v16l-5-5H3zm12-1q4 4 0 8m3-11q7 7 0 14"/></svg><svg viewBox="0 0 24 24"><rect x="1" y="6" width="19" height="12" rx="2"/><path d="M23 10v4M4 9h12v6H4z" fill="currentColor"/></svg><div class="clock"><span>14:36</span><span>2026-12-27</span></div></div>
+</div>
+</section>
+<section class="crop writer">
+<div class="wall" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+<h2><span>04</span>타자로 보내기와 세션 고르기</h2>
+<div class="dock composer">
+<div class="choices"><span><svg viewBox="0 0 24 24"><path d="M4 12h16M12 4v16"/></svg>새 세션</span><span class="selected"><svg><use href="#web"/></svg>웹사이트</span><span>데이터 분석</span><span>회의록</span><span>앱 개발</span><span>번역</span></div>
+<div class="flex description"><svg><use href="#turn"/></svg>첫 화면 메뉴 정리</div>
+<div class="typing"><span>가격 페이지에도 같은 메뉴를 적용해 줘</span><svg><use href="#arrow"/></svg></div>
+<div class="shortcuts"><kbd>Enter</kbd> 보내기 <span class="dot">·</span> <kbd>Tab</kbd> 세션 바꾸기 <span class="dot">·</span> <kbd>Esc</kbd> 닫기</div>
+</div>
+</section>
+</main>
+</body>
+</html>

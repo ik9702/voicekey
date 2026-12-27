@@ -1,0 +1,182 @@
+// 컴퓨터마다 다른 것: 누를 키, 받아쓰기 서버, 새 에이전트를 열 곳. 실행 파일 옆 settings.json에 남긴다.
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Media;
+using Microsoft.Win32;
+using Forms = System.Windows.Forms;
+using Json = System.Collections.Generic.Dictionary<string, object>;
+
+static class Settings {
+  static readonly string Place = Path.Combine(Forms.Application.StartupPath, "settings.json");
+  static readonly string Profile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+  public static readonly bool First = !File.Exists(Place);
+  static readonly Json all = First ? new Json() : (Json)Core.Parse(File.ReadAllText(Place));
+
+  public static string Get(string name, string fallback = "") { var value = Follower.Get(all, name); return value != "" ? value : fallback; }
+  public static void Put(string name, string value) { all[name] = value; }
+  public static void Save() { File.WriteAllText(Place, Core.Dump(all)); }
+
+  public static string Home { get { return Get("home", "voicekey"); } }
+  public static string Folder { get { return Get("folder", Profile); } }
+  public static string Language { get { return Get("language", "ko"); } }
+  // API 키는 이 Windows 계정만 풀 수 있게 잠가 둔다.
+  public static string Secret {
+    get {
+      var locked = Get("secret");
+      try { return locked == "" ? "" : Encoding.UTF8.GetString(ProtectedData.Unprotect(Convert.FromBase64String(locked), null, DataProtectionScope.CurrentUser)); }
+      catch (Exception error) { if (error is CryptographicException || error is FormatException) return ""; throw; } // 다른 컴퓨터에서 복사해 온 파일
+    }
+    set { Put("secret", value == "" ? "" : Convert.ToBase64String(ProtectedData.Protect(Encoding.UTF8.GetBytes(value), null, DataProtectionScope.CurrentUser))); }
+  }
+
+  // 받아쓰기 서버의 주소, 키, 모델. 적어 둔 것이 없으면 omp의 Space 받아쓰기가 쓰는 것을 쓴다. 둘 다 없으면 null.
+  public static string[] Dictation() {
+    if (Get("server") != "") return new[] { Get("server").TrimEnd('/'), Secret, Get("model", "whisper-1") };
+    try {
+      var agent = Path.Combine(Profile, ".omp", "agent");
+      var chosen = Regex.Match(File.ReadAllText(Path.Combine(agent, "config.yml")), @"^\s*dictation:\s*[""']?([^\s""'/]+)/([^\s""']+)", RegexOptions.Multiline);
+      var provider = Regex.Match(File.ReadAllText(Path.Combine(agent, "models.yml")), @"^  " + Regex.Escape(chosen.Groups[1].Value) + @":[ \t]*\r?\n((?:    .*(?:\r?\n|$)|[ \t]*\r?\n)*)", RegexOptions.Multiline).Groups[1].Value;
+      Func<string, string> of = key => Regex.Match(provider, @"^\s*" + key + @":\s*[""']?([^\s""']+)", RegexOptions.Multiline).Groups[1].Value;
+      if (!chosen.Success || of("baseUrl") == "") return null;
+      return new[] { of("baseUrl").TrimEnd('/'), of("apiKey") == "" ? "" : Environment.GetEnvironmentVariable(of("apiKey")) ?? of("apiKey"), chosen.Groups[2].Value };
+    } catch (IOException) { return null; }
+  }
+
+  const string Run = @"Software\Microsoft\Windows\CurrentVersion\Run";
+  static readonly string Link = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Startup), "VoiceKey.lnk"); // 예전 방식
+  public static bool AtLogin {
+    get { using (var key = Registry.CurrentUser.OpenSubKey(Run)) return File.Exists(Link) || key != null && key.GetValue("VoiceKey") != null; }
+    set {
+      using (var key = Registry.CurrentUser.CreateSubKey(Run))
+        if (value) key.SetValue("VoiceKey", "\"" + Forms.Application.ExecutablePath + "\""); else key.DeleteValue("VoiceKey", false);
+      File.Delete(Link);
+    }
+  }
+}
+
+// 누를 키. 보조 키는 1 Ctrl, 2 Alt, 4 Shift, 8 Win을 더한 값이다.
+static class Shortcut {
+  public const int Copilot = 0x86; // F23. 자판이 Win+Shift를 함께 보내므로 보조 키는 보지 않는다.
+  static readonly Dictionary<int, string> Names = new Dictionary<int, string> { { Copilot, "Copilot 키" }, { 0xA3, "오른쪽 Ctrl" }, { 0xA5, "오른쪽 Alt" }, { 0x15, "한/영" }, { 0x19, "한자" },
+    { 0x14, "Caps Lock" }, { 0x13, "Pause" }, { 0x91, "Scroll Lock" }, { 0x2D, "Insert" }, { 0x5D, "메뉴 키" }, { 0x2C, "Print Screen" }, { 0x20, "Space" } };
+
+  public static int Modifier(int code) {
+    return code == 0x11 || code == 0xA2 || code == 0xA3 ? 1 : code == 0x12 || code == 0xA4 || code == 0xA5 ? 2 : code == 0x10 || code == 0xA0 || code == 0xA1 ? 4 : code == 0x5B || code == 0x5C ? 8 : 0;
+  }
+  // 정해 두면 그 키는 다른 프로그램에 가지 않는다. 글을 치거나 늘 쓰는 키는 막는다.
+  public static bool Allowed(int mods, int code) {
+    if (code >= 0x70 && code <= 0x87) return !(mods == 2 && code == 0x73); // F1~F24, Alt+F4만 빼고
+    if (Modifier(code) != 0) return mods == 0 && (code == 0xA3 || code == 0xA5);
+    if ((mods & 11) == 0) return mods == 0 && code != 0x20 && Names.ContainsKey(code);
+    return code != 0x1B && code != 0x09 && code != 0x0D && code != 0x08 && code != 0x2E && !(mods == 1 && "ACVXYZS".IndexOf((char)code) >= 0);
+  }
+  public static string Name(int mods, int code) {
+    string name;
+    if (!Names.TryGetValue(code, out name)) name = code >= 0x30 && code <= 0x39 ? ((char)code).ToString() : KeyInterop.KeyFromVirtualKey(code).ToString();
+    return ((mods & 1) != 0 ? "Ctrl + " : "") + ((mods & 2) != 0 ? "Alt + " : "") + ((mods & 4) != 0 ? "Shift + " : "") + ((mods & 8) != 0 ? "Win + " : "") + name;
+  }
+}
+
+class Setup : Float {
+  readonly TextBlock key = Text("", 20, Fore, true), about = Lines("", 14, Dim, 3), problem = Lines("", 14, Signal, 3);
+  readonly TextBox server = Box(), model = Box(), language = Box(), home = Box(), folder = Box();
+  readonly PasswordBox secret = new PasswordBox { FontSize = 16, Foreground = Fore, CaretBrush = Fore, Background = Brushes.Transparent, BorderBrush = Gray, BorderThickness = new Thickness(0, 0, 0, 1), Padding = new Thickness(0, 3, 0, 3) };
+  readonly CheckBox login = new CheckBox { Content = "로그인하면 자동으로 켜기", FontSize = 16, Foreground = Fore, Margin = new Thickness(0, 20, 0, 0) };
+  readonly Button change;
+  int mods, code;
+  public event Action Saved;
+
+  public Setup() : base(true) {
+    SizeToContent = SizeToContent.WidthAndHeight;
+    WindowStartupLocation = WindowStartupLocation.CenterScreen;
+    Title = "VoiceKey 설정";
+    var all = new StackPanel { Width = 600, Margin = new Thickness(34, 26, 34, 28) };
+    all.Children.Add(Row(Band("VoiceKey", 22), Gap(Text("설정", 22, Fore, true), 14)));
+    all.Children.Add(Gap(Text("누를 키", 14, Dim), 0, 22, 0, 6));
+    change = Press("바꾸기", Ink, Fore, Grab);
+    all.Children.Add(Row(key, Gap(change, 16), Gap(Press("Copilot 키로", Ink, Fore, delegate { Pick(0, Shortcut.Copilot); }), 6)));
+    all.Children.Add(Gap(about, 0, 4));
+    all.Children.Add(Gap(Text("받아쓰기 서버", 17, Fore, true), 0, 22));
+    all.Children.Add(Lines("OpenAI와 같은 방식의 서버면 됩니다(예: https://api.openai.com/v1). 비워 두면 omp의 받아쓰기 설정을 씁니다.", 14, Dim, 3));
+    Add(all, "주소", server); Add(all, "API 키", secret); Add(all, "모델", model); Add(all, "말하는 언어 (ko, en, ja …)", language);
+    all.Children.Add(Gap(Text("새 에이전트", 17, Fore, true), 0, 22));
+    Add(all, "Tern 세션 이름", home); Add(all, "작업 폴더", folder);
+    all.Children.Add(login);
+    all.Children.Add(Gap(problem, 0, 14));
+    all.Children.Add(Gap(Row(Press("저장", Signal, Dark, Store), Gap(Press("취소", Ink, Fore, delegate { Shut(); }), 8)), 0, 14));
+    Content = new Border { Background = new SolidColorBrush(Color.FromRgb(0x1C, 0x22, 0x29)), BorderBrush = Gray, BorderThickness = new Thickness(1),
+      Child = new ScrollViewer { Content = all, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, MaxHeight = SystemParameters.WorkArea.Height - 40, Focusable = false } };
+    MouseLeftButtonDown += (s, e) => { if (e.ButtonState == MouseButtonState.Pressed) DragMove(); };
+    PreviewKeyDown += (s, e) => { if (e.Key == Key.Escape) { Shut(); e.Handled = true; } };
+  }
+  static TextBox Box() {
+    return new TextBox { FontSize = 16, Foreground = Fore, CaretBrush = Fore, Background = Brushes.Transparent, BorderBrush = Gray, BorderThickness = new Thickness(0, 0, 0, 1), Padding = new Thickness(0, 3, 0, 3) };
+  }
+  static void Add(StackPanel to, string name, Control field) {
+    System.Windows.Automation.AutomationProperties.SetName(field, name);
+    to.Children.Add(Gap(Text(name, 13, Dim), 0, 10));
+    to.Children.Add(field);
+  }
+  static Button Press(string name, Brush back, Brush fore, Action act) {
+    var frame = new FrameworkElementFactory(typeof(Border));
+    frame.SetValue(Border.BackgroundProperty, back);
+    frame.SetValue(Border.PaddingProperty, new Thickness(16, 7, 16, 7));
+    frame.AppendChild(new FrameworkElementFactory(typeof(ContentPresenter)));
+    var button = new Button { Content = name, FontSize = 16, Foreground = fore, Cursor = Cursors.Hand, Template = new ControlTemplate(typeof(Button)) { VisualTree = frame } };
+    button.Click += delegate { act(); };
+    return button;
+  }
+
+  public void Open() {
+    if (IsVisible) { Activate(); return; }
+    Pick(KeyHook.Mods, KeyHook.Code);
+    server.Text = Settings.Get("server"); secret.Password = Settings.Secret; model.Text = Settings.Get("model"); language.Text = Settings.Language;
+    home.Text = Settings.Home; folder.Text = Settings.Folder;
+    login.IsChecked = Settings.First || Settings.AtLogin;
+    problem.Text = string.Join("\n", new[] {
+      Core.TernPath == null ? "Tern을 찾지 못했습니다. 먼저 설치해야 말을 보낼 수 있습니다." : "",
+      Settings.Dictation() == null ? "omp에 받아쓰기 서버가 없습니다. 주소를 적기 전에는 타자로만 보낼 수 있습니다." : "" }.Where(p => p != ""));
+    Take();
+  }
+  void Shut() { KeyHook.Capture = null; Return(); }
+
+  void Grab() {
+    key.Text = "키를 누르세요…";
+    about.Text = "Esc를 누르면 그만둡니다.";
+    KeyHook.Grab((m, c) => Dispatcher.BeginInvoke((Action)(() => {
+      if (c == Shortcut.Copilot) m = 0;
+      if (c == 0) Pick(mods, code);
+      else if (Shortcut.Allowed(m, c)) Pick(m, c);
+      else { var tried = Shortcut.Name(m, c); Pick(mods, code); about.Text = tried + "는 평소에 쓰는 키라서 정할 수 없습니다. F1~F12, 오른쪽 Ctrl, Ctrl + Alt + 글자 같은 키를 골라 주세요."; }
+    })));
+  }
+  void Pick(int m, int c) {
+    KeyHook.Capture = null;
+    mods = m; code = c;
+    key.Text = Shortcut.Name(m, c);
+    about.Text = "누른 채 말하거나, 짧게 눌러 타자로 보냅니다. 정한 키는 다른 프로그램에서 쓸 수 없게 됩니다.";
+  }
+  void Store() {
+    var name = home.Text.Trim(); var place = Environment.ExpandEnvironmentVariables(folder.Text.Trim().Trim('"'));
+    Uri address;
+    if (server.Text.Trim() != "" && !(Uri.TryCreate(server.Text.Trim(), UriKind.Absolute, out address) && address.Scheme.StartsWith("http"))) { problem.Text = "받아쓰기 서버 주소는 http:// 나 https:// 로 시작해야 합니다."; return; }
+    if (name.IndexOfAny("\"\\/:\t".ToCharArray()) >= 0 || name.StartsWith("-")) { problem.Text = "세션 이름에 쓸 수 없는 글자가 있습니다."; return; }
+    if (place != "" && !Directory.Exists(place)) { problem.Text = "작업 폴더가 없습니다: " + place; return; }
+    Settings.Put("mods", mods.ToString()); Settings.Put("key", code.ToString());
+    Settings.Put("server", server.Text.Trim()); Settings.Secret = secret.Password.Trim(); Settings.Put("model", model.Text.Trim()); Settings.Put("language", language.Text.Trim());
+    Settings.Put("home", name); Settings.Put("folder", place);
+    try { Settings.Save(); Settings.AtLogin = login.IsChecked == true; }
+    catch (Exception error) { problem.Text = "저장하지 못했습니다: " + error.Message; return; }
+    KeyHook.Use(mods, code);
+    Shut();
+    if (Saved != null) Saved();
+  }
+}

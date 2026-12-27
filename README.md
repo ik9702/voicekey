@@ -1,0 +1,46 @@
+# VoiceKey
+
+키 하나로 Tern에서 도는 omp 에이전트에게 말하거나 타자로 일을 시키고, 진행 상황과 답변을 화면 왼쪽 위 자막으로 보는 Windows 앱.
+
+- **길게 누르고 말하기**: 떠 있는 답변의 에이전트에게, 없으면 골라 둔 세션으로 보낸다. 보내기 전 2초 동안 `Esc`로 취소.
+- **짧게 누르기**: 기다리는 질문 열기 → 답변 닫기 → 세션 고르기와 타자 창 순서.
+- 에이전트가 승인이나 답을 기다리면 화면 전체에 띄운다.
+
+## 필요한 것
+
+- Windows 10 또는 11
+- **Tern**: 꼭 있어야 한다. 세션을 읽고 말을 보내는 일을 모두 Tern으로 한다.
+- **omp**: 새 에이전트를 열고, 진행 상황과 답변을 보여 주는 데 쓴다. Tern에서 도는 Claude Code와 Codex에는 보내기만 된다.
+- **받아쓰기 서버**: OpenAI의 `/audio/transcriptions`와 같은 방식이면 된다. 없으면 타자로만 보낼 수 있다.
+
+## 설치
+
+1. [Releases](https://github.com/ik9702/voicekey/releases)에서 `VoiceKey.zip`을 받아 원하는 폴더에 푼다. 설정이 실행 파일 옆에 저장되므로 `Program Files`는 피한다.
+2. `VoiceKey.exe`를 켜면 설정 창이 뜬다. 서명되지 않은 프로그램이라 Windows가 경고할 수 있다.
+3. 누를 키와 받아쓰기 서버를 정하고 저장한다.
+
+설정은 나중에 트레이 아이콘을 오른쪽 단추로 눌러 바꾼다.
+
+- **누를 키**: Copilot 키, `F1`~`F12`, 오른쪽 `Ctrl`, `Ctrl + Alt + 글자` 등.
+- **받아쓰기 서버**: 비워 두면 omp의 받아쓰기 설정(`~/.omp/agent`)을 쓴다. API 키는 이 Windows 계정만 풀 수 있게 암호화해 저장한다.
+- **새 에이전트**: 에이전트를 열 Tern 세션 이름과 작업 폴더.
+
+## 빌드
+
+```bash
+bash build.sh            # %LOCALAPPDATA%\VoiceKey 에 설치 (실행 중이면 먼저 종료)
+bash build.sh C:/폴더    # 다른 곳에 빌드
+```
+
+Windows에 든 .NET Framework 4 컴파일러(C# 5)를 쓴다. Git Bash가 필요하다.
+
+## 파일
+
+| 파일 | 하는 일 |
+|---|---|
+| `VoiceKey.cs` | 키 입력, 녹음, 받아쓰기, Tern으로 보내기, 답변 따라가기 |
+| `View.cs` | 자막, 세션 고르기, 조작 중 안내 |
+| `Prompt.cs` | 전체 화면 질문과 승인 |
+| `Settings.cs` | 설정 저장과 설정 창 |
+| `PickTest.cs`, `ReuseTest.cs` | 점검용 프로그램. `ReuseTest`는 실제로 에이전트를 연다 |
+| `design/` | 디자인 브리프와 시안 |
