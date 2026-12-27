@@ -309,14 +309,14 @@ class Board : Float {
 
   void Select(Card card) {
     selected = card;
-    if (card != null) card.Unread = false;
+    if (card != null) { card.Unread = false; card.Told = DateTime.UtcNow; }
     Render();
   }
   void Tick() {
     foreach (var card in cards.ToArray()) if (card.Expired) card.Close();
     if (ticks++ % 12 == 0) foreach (var card in cards.ToArray()) card.Poll();
     foreach (var update in live.ToArray()) update();
-    if (cards.Any(c => c.Stale != c.Drawn)) Render();
+    if (cards.Any(c => c.Stale != c.Drawn || c.Telling != c.Said)) Render();
   }
   // 길게 펼친 답은 읽는 중이므로 접지 않는다.
   bool Folded(Card card) {
@@ -363,7 +363,7 @@ class Board : Float {
     var open = selected != null && selected.Follower != null && selected.Follower.Answer != null;
     var more = false;
     var brief = open && !selected.Full ? Brief(selected.Follower.Answer, out more) : null;
-    foreach (var card in cards) card.Drawn = card.Stale;
+    foreach (var card in cards) { card.Drawn = card.Stale; card.Said = card.Telling; }
     var dark = open && brief == null;
     if (dark && shade.Visibility != Visibility.Visible) shade.BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(160)));
     shade.Visibility = dark ? Visibility.Visible : Visibility.Collapsed;
@@ -428,9 +428,9 @@ class Board : Float {
     var all = new StackPanel { Margin = new Thickness(0, 6, 0, 0), HorizontalAlignment = HorizontalAlignment.Left };
     var open = card == selected;
     var steps = card.Follower.Steps;
-    if (open) {
+    if (open && (card.Said || steps.Length > 1)) {
       var past = new StackPanel();
-      past.Children.Add(Lines(card.Follower.Text, 15, Dim, 5));
+      if (card.Said) past.Children.Add(Lines(card.Follower.Text, 15, Dim, 5));
       for (var i = 0; i < steps.Length - 1; i++) past.Children.Add(Gap(Row(Text("✓", 14, Hue(card.Session)), Gap(Lines(steps[i], 15, Fore, 2), 10)), 0, 6));
       all.Children.Add(Strip(Ink, 16, 10, past));
     }

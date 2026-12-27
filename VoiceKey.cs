@@ -458,6 +458,9 @@ class Card {
   public event Action Closed;
   public DateTime Since = DateTime.UtcNow; // 지금 글이 뜬 때
   public bool Drawn; // 마지막으로 그릴 때 접혀 있었나
+  public DateTime Told; // 내가 한 말을 보여 주기 시작한 때. 보냈을 때와 카드를 눌러 펼쳤을 때 5초만 보인다.
+  public bool Telling { get { return Follower != null && (DateTime.UtcNow - Told).TotalSeconds < 5; } }
+  public bool Said; // 마지막으로 그릴 때 내가 한 말이 보였나
   string seen;
   // 같은 글이 30초 넘게 떠 있으면 이름만 남기고 접는다.
   public bool Stale {
@@ -490,6 +493,7 @@ class Card {
     if (Gone) return;
     Follower = follower;
     Session = follower.Session;
+    Told = DateTime.UtcNow;
     Set(Look.Work, "", "", 0);
     Board.One.Followed(this);
   }
