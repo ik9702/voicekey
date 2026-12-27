@@ -323,24 +323,32 @@ class Board : Float {
     bool more;
     return card.Stale && !(card == selected && card.Follower.Answer != null && (card.Full || Brief(card.Follower.Answer, out more) == null));
   }
-  // 이름표. 일하는 동안에는 빛이 1.6초마다 한 번 지나가고, 답을 기다리거나 일이 끝나면 멈춘다.
-  Border Lit(Card card, double size) {
+  // 이름표. 일하는 동안에는 이름 오른쪽에서 고리가 1초에 한 바퀴 돌고, 답을 기다리는 동안에는 흐린 고리만 남는다.
+  Border Ringed(Card card, double size) {
     var band = Band(card.Session, size);
-    if (card.Look != Look.Work || !SystemParameters.ClientAreaAnimation) return band; // Windows에서 애니메이션을 끈 사람에게는 움직이지 않는다
-    var hue = ((SolidColorBrush)Hue(card.Session)).Color;
-    var light = new LinearGradientBrush { MappingMode = BrushMappingMode.Absolute };
-    foreach (var at in new[] { 0, 0.5, 1 }) light.GradientStops.Add(new GradientStop(at == 0.5 ? hue + (Colors.White - hue) * 0.75f : hue, at));
-    band.Background = light;
+    if (card.Look != Look.Work) return band;
+    double wide = Math.Round(size * 0.85), thick = size / 7;
+    Func<System.Windows.Shapes.Ellipse> circle = () => new System.Windows.Shapes.Ellipse { Width = wide, Height = wide, Stroke = Dark, StrokeThickness = thick };
+    var turn = new RotateTransform();
+    var track = circle(); track.Opacity = 0.25;
+    var arc = circle();
+    var around = Math.PI * (wide - thick) / thick; // 점선 길이는 선 두께의 배수로 센다
+    arc.StrokeDashArray = new DoubleCollection { around * 0.3, around };
+    arc.RenderTransformOrigin = new Point(0.5, 0.5); arc.RenderTransform = turn;
+    var ring = new Grid { VerticalAlignment = VerticalAlignment.Center };
+    ring.Children.Add(track); ring.Children.Add(arc);
+    var name = band.Child;
+    band.Child = null;
+    band.Child = Row(name, Gap(ring, 10));
     live.Add(() => {
-      var part = card.Follower.Status.StartsWith("질문") || Prompt.Asks(card.Session) ? 0 : (Environment.TickCount & int.MaxValue) % 1600 / 1600.0;
-      var x = -40 + (band.ActualWidth + 80) * part;
-      light.StartPoint = new Point(x - 38, 0); light.EndPoint = new Point(x + 38, 0);
+      arc.Visibility = card.Follower.Status.StartsWith("질문") || Prompt.Asks(card.Session) ? Visibility.Hidden : Visibility.Visible;
+      if (SystemParameters.ClientAreaAnimation) turn.Angle = (Environment.TickCount & int.MaxValue) % 1000 * 0.36; // Windows에서 애니메이션을 끈 사람에게는 돌지 않는다
     });
     return band;
   }
   // 접힌 카드. 이름만 남고, 누르거나 새 글이 오면 다시 펼쳐진다.
   UIElement Fold(Card card) {
-    var line = Row(Lit(card, 18));
+    var line = Row(Ringed(card, 18));
     if (card.Look == Look.Done) line.Children.Add(Gap(Text(card.Unread ? "새 답변" : "답변", 14, Fore), 12, 0, 12));
     var strip = Gap(Strip(Ink, 0, 0, line), 0, 6);
     strip.Cursor = Cursors.Hand;
@@ -426,7 +434,7 @@ class Board : Float {
       for (var i = 0; i < steps.Length - 1; i++) past.Children.Add(Gap(Row(Text("✓", 14, Hue(card.Session)), Gap(Lines(steps[i], 15, Fore, 2), 10)), 0, 6));
       all.Children.Add(Strip(Ink, 16, 10, past));
     }
-    var line = Row(Lit(card, 18));
+    var line = Row(Ringed(card, 18));
     if (card.Look == Look.Done) {
       if (card.Unread) line.Children.Add(Gap(new Border { Background = Hue(card.Session), Padding = new Thickness(7, 1, 7, 1), Child = Text("새 답변", 13, Dark, true) }, 12));
       if (next) line.Children.Add(Gap(Text("다음 답변: " + card.Session, 14, Fore), 18));
@@ -481,7 +489,7 @@ class Board : Float {
   // 답변. 결론이 먼저 크게, 내가 한 말은 끝에 조용히.
   UIElement Article(Card card) {
     var all = new StackPanel { Margin = new Thickness(0, 0, 0, 14), Width = Wide + 20, HorizontalAlignment = HorizontalAlignment.Left };
-    var bar = Row(Lit(card, 23), Gap(Clock(card, 15, Dim), 16));
+    var bar = Row(Ringed(card, 23), Gap(Clock(card, 15, Dim), 16));
     if (card.Look == Look.Work) {
       var now = Gap(Text(card.Now, 15, Fore), 14);
       now.MaxWidth = 260;
