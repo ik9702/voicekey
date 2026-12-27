@@ -445,6 +445,17 @@ class Hands {
   }
 }
 
+// 효과음. 실행 파일 안에 든 sounds/*.wav를 낸다.
+static class Sound {
+  public static bool Hush; // 녹음하는 동안에는 마이크에 섞이지 않게 내지 않는다
+  static readonly Dictionary<string, System.Media.SoundPlayer> all = new[] { "start", "sent", "done", "ask" }.ToDictionary(n => n, n => {
+    var player = new System.Media.SoundPlayer(typeof(Sound).Assembly.GetManifestResourceStream(n + ".wav"));
+    player.Load();
+    return player;
+  });
+  public static void Play(string name) { if (!Hush && Settings.Get("sound") != "off") all[name].Play(); }
+}
+
 enum Look { Listen, Wait, Work, Done, Error }
 
 // 말 한 번에 하나. 듣는 중 → 받아쓰는 중 → 보내기 직전 → 생각 중 → 답변을 거친다.
@@ -536,6 +547,7 @@ class Card {
     steps = Follower.Steps;
     Board.One.Changed(this);
     if (news) Board.One.Arrived(this);
+    if (news && (DateTime.UtcNow - Follower.Sent - Follower.Took).TotalSeconds < 30) Sound.Play("done"); // 다시 켜서 되살린 옛 답변에는 내지 않는다
   }
 }
 
@@ -644,8 +656,10 @@ class App : Form {
     if (prompt.IsVisible) { Board.One.Topmost = false; Board.One.Topmost = true; } // 질문 창 위로 올린다
     var mine = card = new Card(Look.Listen, target == null ? Slider.NewName : target[1], "듣는 중", "키를 떼면 보내기  ·  Esc 취소", 0) { Target = target };
     mine.Closed += delegate { if (recording && card == mine) Discard(); }; // × 로 닫아도 취소
+    Sound.Play("start");
+    Sound.Hush = true;
   }
-  void Discard() { recording = false; limit.Stop(); hold.Stop(); mciSendString("close voicekey", null, 0, IntPtr.Zero); }
+  void Discard() { recording = Sound.Hush = false; limit.Stop(); hold.Stop(); mciSendString("close voicekey", null, 0, IntPtr.Zero); }
   void Cancel() {
     if (!recording) { if (waiting != null) waiting.TrySetResult(true); return; }
     Discard();
@@ -722,6 +736,7 @@ class App : Form {
     try {
       mine.Set(Look.Work, "보내는 중…", text, 0);
       var follower = await Core.Send(mine.Target, text);
+      Sound.Play("sent");
       if (follower != null) mine.Follow(follower);
       else mine.Set(Look.Done, "보냈습니다", text, 3500);
     } catch (Exception error) { Fail(mine, error, text); }

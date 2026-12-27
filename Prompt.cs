@@ -191,7 +191,7 @@ class Prompt : Float {
     PreviewKeyDown += (s, e) => { e.Handled = Press(e.Key == Key.ImeProcessed ? e.ImeProcessedKey : e.Key, e.Key == Key.ImeProcessed); };
     Deactivated += delegate { if (now != null) Later(); };
     new Thread(Watch) { IsBackground = true }.Start();
-    Local.Asked += question => Dispatcher.BeginInvoke((Action)(() => { queue.Add(question); if (!IsVisible) Open(); }));
+    Local.Asked += question => Dispatcher.BeginInvoke((Action)(() => Ask(question)));
     Local.Dropped += id => Dispatcher.BeginInvoke((Action)(() => {
       queue.RemoveAll(q => q.Id == id);
       if (now != null && now.Id == id) { Shut(); Next(); }
@@ -238,8 +238,11 @@ class Prompt : Float {
       question = new Question { Pane = pane, Session = "에이전트", Id = pane.ToString() };
       question.Items.Add(new Item { Kind = Kind.Head, Text = "여기서는 답할 수 없는 질문입니다. Enter를 누르면 Tern에서 엽니다." });
     }
-    if (queue.Any(q => q.Id == question.Id)) return;
+    if (!queue.Any(q => q.Id == question.Id)) Ask(question);
+  }
+  void Ask(Question question) {
     queue.Add(question);
+    Sound.Play("ask");
     if (!IsVisible) Open();
   }
   void Next() { if (queue.Count > 0) Open(); }

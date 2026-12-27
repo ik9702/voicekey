@@ -93,6 +93,7 @@ class Setup : Float {
   readonly TextBox server = Box(), model = Box(), language = Box(), home = Box(), folder = Box();
   readonly PasswordBox secret = new PasswordBox { FontSize = 16, Foreground = Fore, CaretBrush = Fore, Background = Brushes.Transparent, BorderBrush = Gray, BorderThickness = new Thickness(0, 0, 0, 1), Padding = new Thickness(0, 3, 0, 3) };
   readonly CheckBox login = new CheckBox { Content = "로그인하면 자동으로 켜기", FontSize = 16, Foreground = Fore, Margin = new Thickness(0, 20, 0, 0) };
+  readonly CheckBox sound = new CheckBox { Content = "효과음 내기", FontSize = 16, Foreground = Fore, Margin = new Thickness(0, 8, 0, 0) };
   readonly RadioButton tern = Choice("Tern에서 도는 에이전트에게 보내기"), direct = Choice("Tern 없이 omp를 직접 실행하기"), claude = Choice("Tern 없이 Claude Code를 직접 실행하기");
   readonly Button change;
   int mods, code;
@@ -120,6 +121,7 @@ class Setup : Float {
     tern.Checked += delegate { session.Visibility = Visibility.Visible; Missing(); };
     foreach (var choice in new[] { direct, claude }) choice.Checked += delegate { session.Visibility = Visibility.Collapsed; Missing(); };
     all.Children.Add(login);
+    all.Children.Add(sound);
     all.Children.Add(Gap(problem, 0, 14));
     all.Children.Add(Gap(Row(Press("저장", Signal, Dark, Store), Gap(Press("취소", Ink, Fore, delegate { Shut(); }), 8)), 0, 14));
     Content = new Border { Background = new SolidColorBrush(Color.FromRgb(0x1C, 0x22, 0x29)), BorderBrush = Gray, BorderThickness = new Thickness(1),
@@ -158,6 +160,7 @@ class Setup : Float {
     server.Text = Settings.Get("server"); secret.Password = Settings.Secret; model.Text = Settings.Get("model"); language.Text = Settings.Language;
     home.Text = Settings.Home; folder.Text = Settings.Folder;
     login.IsChecked = Settings.First || Settings.AtLogin;
+    sound.IsChecked = Settings.Get("sound") != "off";
     (Settings.Mode == "tern" ? tern : Settings.Mode == "claude" ? claude : direct).IsChecked = true;
     Missing();
     Take();
@@ -189,6 +192,7 @@ class Setup : Float {
     Settings.Put("mods", mods.ToString()); Settings.Put("key", code.ToString());
     Settings.Put("server", server.Text.Trim()); Settings.Secret = secret.Password.Trim(); Settings.Put("model", model.Text.Trim()); Settings.Put("language", language.Text.Trim());
     Settings.Put("mode", Chosen);
+    Settings.Put("sound", sound.IsChecked == true ? "on" : "off");
     Settings.Put("home", name); Settings.Put("folder", place);
     try { Settings.Save(); Settings.AtLogin = login.IsChecked == true; }
     catch (Exception error) { problem.Text = "저장하지 못했습니다: " + error.Message; return; }
