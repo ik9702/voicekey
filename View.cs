@@ -645,7 +645,7 @@ class Slider : Float {
 
   // 답변에 이어 쓰는 중이고 아직 아무것도 안 썼으면 추천 문장
   string Suggest { get { return reply == null || box.Text != "" ? null : Board.One.Suggest(reply[1]); } }
-  void Advise() { ghost.Text = Suggest == null ? "" : Suggest + "  (Tab)"; }
+  void Advise() { ghost.Text = Suggest == null ? "" : Suggest + "  (→)"; }
   // 답변이 길면 화면 아래쪽에 겹쳐 놓는다
   void Below() {
     if (double.IsNaN(Height)) return; // 아직 연 적이 없다. 열 때 다시 잰다.
@@ -720,9 +720,9 @@ class Slider : Float {
   bool Press(Key key) {
     if (key == Key.PageUp || key == Key.PageDown) { Jump(key == Key.PageDown ? 1 : -1); return true; }
     var step = Keyboard.Modifiers == ModifierKeys.Shift ? -1 : 1;
-    if (box.Text == "" && (key == Key.Left || key == Key.Right)) Side(key == Key.Right ? 1 : -1);
+    if ((key == Key.Tab && step > 0 || key == Key.Right) && Suggest != null) Draft(Suggest);
+    else if (box.Text == "" && (key == Key.Left || key == Key.Right)) Side(key == Key.Right ? 1 : -1);
     else if (box.Text == "" && (key == Key.Up || key == Key.Down)) Down(key == Key.Down ? 1 : -1);
-    else if (key == Key.Tab && step > 0 && Suggest != null) Draft(Suggest);
     else if (key == Key.Tab) Pick(at < 0 ? (step > 0 ? 0 : items.Count - 1) : (at + step + items.Count) % items.Count);
     else if (key == Key.Escape) Shut();
     else if (key == Key.Enter) {
