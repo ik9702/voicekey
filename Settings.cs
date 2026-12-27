@@ -24,8 +24,9 @@ static class Settings {
   public static void Put(string name, string value) { all[name] = value; }
   public static void Save() { File.WriteAllText(Place, Core.Dump(all)); }
 
-  // Tern 없이 omp를 직접 띄운다. 정한 적이 없으면 Tern이 있는지에 따른다.
-  public static bool Direct { get { var mode = Get("mode"); return mode == "" ? Core.TernPath == null : mode == "omp"; } }
+  // tern: Tern에서 도는 에이전트. omp, claude: Tern 없이 직접 띄운다. 정한 적이 없으면 있는 것을 쓴다.
+  public static string Mode { get { var mode = Get("mode"); return mode != "" ? mode : Core.TernPath != null ? "tern" : Local.Find("omp") == null && Local.Find("claude") != null ? "claude" : "omp"; } }
+  public static bool Direct { get { return Mode != "tern"; } }
   public static string Home { get { return Get("home", "voicekey"); } }
   public static string Folder { get { return Get("folder", Profile); } }
   public static string Language { get { return Get("language", "ko"); } }
@@ -92,7 +93,7 @@ class Setup : Float {
   readonly TextBox server = Box(), model = Box(), language = Box(), home = Box(), folder = Box();
   readonly PasswordBox secret = new PasswordBox { FontSize = 16, Foreground = Fore, CaretBrush = Fore, Background = Brushes.Transparent, BorderBrush = Gray, BorderThickness = new Thickness(0, 0, 0, 1), Padding = new Thickness(0, 3, 0, 3) };
   readonly CheckBox login = new CheckBox { Content = "로그인하면 자동으로 켜기", FontSize = 16, Foreground = Fore, Margin = new Thickness(0, 20, 0, 0) };
-  readonly RadioButton tern = Choice("Tern에서 도는 에이전트에게 보내기"), direct = Choice("Tern 없이 omp를 직접 실행하기");
+  readonly RadioButton tern = Choice("Tern에서 도는 에이전트에게 보내기"), direct = Choice("Tern 없이 omp를 직접 실행하기"), claude = Choice("Tern 없이 Claude Code를 직접 실행하기");
   readonly Button change;
   int mods, code;
   public event Action Saved;
@@ -111,13 +112,13 @@ class Setup : Float {
     all.Children.Add(Lines("OpenAI와 같은 방식의 서버면 됩니다(예: https://api.openai.com/v1). 비워 두면 omp의 받아쓰기 설정을 씁니다.", 14, Dim, 3));
     Add(all, "주소", server); Add(all, "API 키", secret); Add(all, "모델", model); Add(all, "말하는 언어 (ko, en, ja …)", language);
     all.Children.Add(Gap(Text("에이전트", 17, Fore, true), 0, 22));
-    all.Children.Add(tern); all.Children.Add(direct);
+    all.Children.Add(tern); all.Children.Add(direct); all.Children.Add(claude);
     Add(all, "새 에이전트의 작업 폴더", folder);
     var session = new StackPanel();
     Add(session, "새 에이전트를 열 Tern 세션 이름", home);
     all.Children.Add(session);
     tern.Checked += delegate { session.Visibility = Visibility.Visible; Missing(); };
-    direct.Checked += delegate { session.Visibility = Visibility.Collapsed; Missing(); };
+    foreach (var choice in new[] { direct, claude }) choice.Checked += delegate { session.Visibility = Visibility.Collapsed; Missing(); };
     all.Children.Add(login);
     all.Children.Add(Gap(problem, 0, 14));
     all.Children.Add(Gap(Row(Press("저장", Signal, Dark, Store), Gap(Press("취소", Ink, Fore, delegate { Shut(); }), 8)), 0, 14));
@@ -127,9 +128,10 @@ class Setup : Float {
     PreviewKeyDown += (s, e) => { if (e.Key == Key.Escape) { Shut(); e.Handled = true; } };
   }
   static RadioButton Choice(string name) { return new RadioButton { Content = name, FontSize = 16, Foreground = Fore, Margin = new Thickness(0, 8, 0, 0) }; }
+  string Chosen { get { return tern.IsChecked == true ? "tern" : claude.IsChecked == true ? "claude" : "omp"; } }
   void Missing() {
     problem.Text = string.Join("\n", new[] {
-      direct.IsChecked == true ? Local.OmpPath == null ? "omp를 찾지 못했습니다. 먼저 설치해 주세요." : "" : Core.TernPath == null ? "Tern을 찾지 못했습니다. 먼저 설치하거나 omp를 직접 실행하도록 고르세요." : "",
+      tern.IsChecked != true ? Local.Find(Chosen) == null ? Local.Label(Chosen) + "를 찾지 못했습니다. 먼저 설치해 주세요." : "" : Core.TernPath == null ? "Tern을 찾지 못했습니다. 먼저 설치하거나 직접 실행하도록 고르세요." : "",
       Settings.Dictation() == null ? "omp에 받아쓰기 서버가 없습니다. 주소를 적기 전에는 타자로만 보낼 수 있습니다." : "" }.Where(p => p != ""));
   }
   static TextBox Box() {
@@ -156,7 +158,7 @@ class Setup : Float {
     server.Text = Settings.Get("server"); secret.Password = Settings.Secret; model.Text = Settings.Get("model"); language.Text = Settings.Language;
     home.Text = Settings.Home; folder.Text = Settings.Folder;
     login.IsChecked = Settings.First || Settings.AtLogin;
-    (Settings.Direct ? direct : tern).IsChecked = true;
+    (Settings.Mode == "tern" ? tern : Settings.Mode == "claude" ? claude : direct).IsChecked = true;
     Missing();
     Take();
   }
@@ -186,7 +188,7 @@ class Setup : Float {
     if (place != "" && !Directory.Exists(place)) { problem.Text = "작업 폴더가 없습니다: " + place; return; }
     Settings.Put("mods", mods.ToString()); Settings.Put("key", code.ToString());
     Settings.Put("server", server.Text.Trim()); Settings.Secret = secret.Password.Trim(); Settings.Put("model", model.Text.Trim()); Settings.Put("language", language.Text.Trim());
-    Settings.Put("mode", direct.IsChecked == true ? "omp" : "tern");
+    Settings.Put("mode", Chosen);
     Settings.Put("home", name); Settings.Put("folder", place);
     try { Settings.Save(); Settings.AtLogin = login.IsChecked == true; }
     catch (Exception error) { problem.Text = "저장하지 못했습니다: " + error.Message; return; }

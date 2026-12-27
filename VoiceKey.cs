@@ -149,7 +149,7 @@ static class Core {
     for (var i = 0; i < 100 && !follower.Found; i++) await Task.Delay(200);
   }
 
-  // 답변을 따라갈 Follower를 돌려준다. 기록 형식을 모르는 claude, codex는 null.
+  // 답변을 따라갈 Follower를 돌려준다. 기록 형식을 모르는 codex는 null.
   public static async Task<Follower> Send(string[] target, string text) {
     text = Regex.Replace(text, @"\s+", " ").Replace('"', '\'').TrimEnd('\\');
     if (Settings.Direct) return await Local.Send(target, text);
@@ -176,7 +176,7 @@ static class Core {
     var states = ((object[])Parse(await Tern("agents --all-windows --json"))).Cast<Json>();
     if (states.Any(s => Convert.ToInt64(s["pane"]) == to.Id && (string)s["state"] == "waiting_input"))
       throw new Exception("'" + to.Session + "' 세션이 질문에 대한 답을 기다리는 중입니다");
-    var follower = to.Program == "omp.exe" ? await Task.Run(() => new Follower(to.Session, text)) : null;
+    var follower = to.Program != "codex.exe" ? await Task.Run(() => new Follower(to.Session, text)) : null;
     await Tern("send " + to.Id + " paste \"" + text + "\"");
     await Tern("send " + to.Id + " keys Enter");
     return follower;
@@ -245,9 +245,11 @@ static class Core {
   }
 }
 
-// omp 세션 기록에서 보낸 말을 찾아 그 뒤를 따라간다. 기록은 Tern 창이 없어도 쓰인다.
+// omp나 Claude Code의 세션 기록에서 보낸 말을 찾아 그 뒤를 따라간다. 기록은 Tern 창이 없어도 쓰인다.
 class Follower {
-  static readonly string Root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".omp", "agent", "sessions");
+  static readonly string Profile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+  public static readonly string Claude = Path.Combine(Environment.GetEnvironmentVariable("CLAUDE_CONFIG_DIR") ?? Path.Combine(Profile, ".claude"), "projects");
+  static readonly string[] Roots = { Path.Combine(Profile, ".omp", "agent", "sessions"), Claude };
   readonly Dictionary<string, long> read = new Dictionary<string, long>();
   string file; // 보낸 말이 적힌 기록. 앞선 작업에 밀려 있으면 아직 없다.
   public readonly string Session, Text;
@@ -274,14 +276,42 @@ class Follower {
     DateTime time;
     return DateTime.TryParse(Get(entry, "timestamp"), CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal, out time) ? time : DateTime.UtcNow;
   }
-  static IEnumerable<string> Files() { return Directory.EnumerateDirectories(Root).SelectMany(d => Directory.EnumerateFiles(d, "*.jsonl")); }
+  static IEnumerable<string> Files() { return Roots.Where(Directory.Exists).SelectMany(Directory.EnumerateDirectories).SelectMany(d => Directory.EnumerateFiles(d, "*.jsonl")); }
+
+  // Claude Code의 기록을 omp와 같은 모양으로 바꾼다. 대화가 아닌 줄은 null.
+  static Json Same(Json entry) {
+    var type = Get(entry, "type");
+    if (type == "queue-operation" && Get(entry, "operation") == "enqueue") // 일하는 중에 한 말은 여기에만 적힌다
+      return new Json { { "type", "message" }, { "timestamp", Get(entry, "timestamp") }, { "message", new Json { { "role", "user" }, { "content", Get(entry, "content") } } } };
+    if (type != "user" && type != "assistant") return entry;
+    var message = entry.ContainsKey("message") ? entry["message"] as Json : null;
+    if (message == null || !message.ContainsKey("content") || entry.ContainsKey("isSidechain") && true.Equals(entry["isSidechain"]) || entry.ContainsKey("isMeta") && true.Equals(entry["isMeta"])) return null;
+    var parts = (message["content"] as object[] ?? new object[0]).OfType<Json>().Select(p => Get(p, "type")).ToList();
+    var same = new Json { { "role", type }, { "content", message["content"] } };
+    if (parts.Contains("tool_result")) same["role"] = "toolResult";
+    else if (type == "user" && TextOf(message).StartsWith("[Request interrupted")) { same["role"] = "assistant"; same["content"] = ""; same["stopReason"] = "aborted"; }
+    else if (type == "assistant") {
+      if (parts.Count > 0 && parts.All(p => p.Contains("thinking"))) return null;
+      var stop = Get(message, "stop_reason");
+      same["stopReason"] = stop == "" || stop == "tool_use" || stop == "pause_turn" ? "toolUse" : "stop"; // 비어 있으면 아직 이어 쓰는 중이다
+    }
+    return new Json { { "type", "message" }, { "timestamp", Get(entry, "timestamp") }, { "message", same } };
+  }
+  static string Doing(Json call) {
+    var name = Get(call, "name");
+    var input = call.ContainsKey("input") ? call["input"] as Json : null;
+    if (name == "AskUserQuestion") return "질문에 답을 기다리는 중";
+    if (input != null && Get(input, "description") != "") return Get(input, "description");
+    return name == "Read" ? "파일을 읽는 중" : name == "Edit" || name == "Write" || name == "NotebookEdit" ? "파일을 고치는 중" : name == "Grep" || name == "Glob" ? "파일을 찾는 중"
+      : name.StartsWith("Web") ? "웹에서 찾는 중" : name == "Bash" ? "명령을 실행하는 중" : "작업하는 중";
+  }
 
   public void Poll() {
     foreach (var path in file != null ? new[] { file } : Files().ToArray()) {
       foreach (var line in Added(path)) {
         Json entry;
         try { entry = Core.Parse(line) as Json; } catch (ArgumentException) { continue; }
-        if (entry == null) continue;
+        if (entry == null || (entry = Same(entry)) == null) continue;
         if (file != null) Take(entry);
         else if (IsUser(entry) && Time(entry) >= Sent && Regex.Replace(TextOf((Json)entry["message"]), @"\s+", " ").Contains(Text)) file = path;
         if (Ended) return;
@@ -332,6 +362,8 @@ class Follower {
     Working = stop == "toolUse"; // 끝난 뒤에도 백그라운드 작업이 깨우면 다시 일한다
     var text = TextOf(message);
     if (Working) {
+      var call = (message["content"] as object[] ?? new object[0]).OfType<Json>().FirstOrDefault(p => Get(p, "type") == "tool_use");
+      if (call != null) Status = Doing(call);
       var note = Regex.Replace(text.Split('\n')[0], @"[*`#]", "").Trim();
       if (note == "") return;
       notes.Add(note.Length > 110 ? note.Substring(0, 109) + "…" : note);
@@ -339,6 +371,7 @@ class Follower {
       return;
     }
     finished = Time(entry);
+    if (text.StartsWith("Not logged in")) text = "Claude Code에 로그인되어 있지 않습니다. 터미널에서 claude를 실행해 로그인한 뒤 다시 말해 주세요.";
     if (stop == "error" || stop == "aborted") text = (text + "\n\n" + (stop == "error" ? "오류: " + Get(message, "errorMessage") : "중단됐습니다.")).Trim();
     else if (text == "") text = "(글로 된 답변이 없습니다)";
     Answer = Answer == null ? text : Answer + "\n\n────────\n\n" + text; // 후속 보고가 답변을 덮지 않게

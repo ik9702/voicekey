@@ -26,6 +26,7 @@ class Question {
   public bool Approval;
   public Local Agent; // Tern 없이 직접 띄운 omp의 질문. 아니면 null
   public string Method;
+  public Json Input; // Claude Code가 허락을 구한 도구의 입력
   public bool Whole; // 양식의 모든 칸을 그대로 돌려줄 수 있다
   public List<Item> Items = new List<Item>();
 
