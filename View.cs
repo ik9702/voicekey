@@ -604,7 +604,7 @@ class Slider : Float {
       tabs.Children.Add(stack);
     }
     about.Foreground = box.CaretBrush = Hue(at < 0 || items[at] == null ? "" : items[at].Session);
-    about.Text = at < 0 ? "← → 로 고르세요" : items[at] == null ? Core.Home + " 세션에 새 에이전트를 엽니다" : items[at].Title;
+    about.Text = at < 0 ? "← → 로 고르세요" : items[at] == null ? (Settings.Direct ? "" : Core.Home + " 세션에 ") + "새 에이전트를 엽니다" : items[at].Title;
   }
   void Pick(int index) {
     at = index;

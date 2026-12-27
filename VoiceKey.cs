@@ -74,6 +74,7 @@ static class Core {
 
   // 셸만 떠 있는 칸은 뺀다. 거기로 보내면 말한 내용이 명령으로 실행된다.
   public static async Task<List<Agent>> Agents() {
+    if (Settings.Direct) return Local.List();
     var all = (from session in List(Parse(await Tern("ls --json")), "sessions")
                from tab in List(session, "tabs")
                from block in List(tab, "blocks")
@@ -115,7 +116,7 @@ static class Core {
     return null;
   }
 
-  const string Narrate = "사용자는 채팅창을 보지 않고 작은 알림창으로 진행 상황만 본다. 도구를 쓰는 일이면 단계가 바뀔 때마다 지금 무엇을 왜 하는지 쉬운 한국어 한 문장으로 먼저 알린다. 코드, 파일 경로, 명령어는 그 문장에 넣지 않는다. 도구의 i 값도 짧은 한국어로 적는다. 마지막 답은 결론 한 문장으로 시작하고, 사용자가 더 읽거나 정할 것이 없으면 그 한 문장으로 끝낸다.";
+  public const string Narrate = "사용자는 채팅창을 보지 않고 작은 알림창으로 진행 상황만 본다. 도구를 쓰는 일이면 단계가 바뀔 때마다 지금 무엇을 왜 하는지 쉬운 한국어 한 문장으로 먼저 알린다. 코드, 파일 경로, 명령어는 그 문장에 넣지 않는다. 도구의 i 값도 짧은 한국어로 적는다. 마지막 답은 결론 한 문장으로 시작하고, 사용자가 더 읽거나 정할 것이 없으면 그 한 문장으로 끝낸다.";
   public static string Home { get { return Settings.Home; } }
   // 한 세션에 연 에이전트들을 구분하는 이름. SendNew가 연 탭에는 "세션 이름 번호"가 붙어 있다.
   static string Label(Json session, Json tab) {
@@ -151,6 +152,7 @@ static class Core {
   // 답변을 따라갈 Follower를 돌려준다. 기록 형식을 모르는 claude, codex는 null.
   public static async Task<Follower> Send(string[] target, string text) {
     text = Regex.Replace(text, @"\s+", " ").Replace('"', '\'').TrimEnd('\\');
+    if (Settings.Direct) return await Local.Send(target, text);
     if (target == null) {
       // 앞서 한 말이 새 에이전트를 여는 동안 이어서 말했으면 그 에이전트로 보낸다.
       await opening.WaitAsync();
@@ -216,6 +218,7 @@ static class Core {
 
   // 지금 일하는 에이전트들의 세션 이름
   public static async Task<List<string>> Busy() {
+    if (Settings.Direct) return Local.Busy();
     var agents = Agents();
     var states = ((object[])Parse(await Tern("agents --all-windows --json"))).Cast<Json>().Where(s => (string)s["state"] == "working").Select(s => Convert.ToInt64(s["pane"])).ToList();
     return (await agents).Where(a => states.Contains(a.Id)).Select(a => a.Session).Distinct().ToList();
@@ -600,6 +603,12 @@ class App : Form {
   static async void Reply(Question question, string text, bool approved) {
     var mine = new Card(Look.Work, question.Session, "보내는 중…", question.Approval ? "" : text, 0) { Target = new[] { question.Pane.ToString(), question.Session } };
     try {
+      if (question.Agent != null) {
+        var rest = await Task.Run(() => question.Agent.Answer(question));
+        if (rest == null) { mine.Set(Look.Done, "답했습니다", "", 2500); return; }
+        Deliver(mine, rest);
+        return;
+      }
       if (question.Approval) { await Core.Approve(question, approved); mine.Set(Look.Done, approved ? "승인했습니다" : "거부했습니다", "", 2500); return; }
       await Core.CloseForm(question);
     } catch (Exception error) { Fail(mine, error, question.Approval ? null : text); return; }

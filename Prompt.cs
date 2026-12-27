@@ -17,13 +17,16 @@ using System.Windows.Media;
 using Json = System.Collections.Generic.Dictionary<string, object>;
 
 enum Kind { Text, Head, Radio, Check, Box }
-class Item { public Kind Kind; public string Text = "", Group = "", Title = ""; public bool On; }
+class Item { public Kind Kind; public string Text = "", Group = "", Title = "", Value = ""; public bool On, Number; }
 
 // 답을 기다리는 도구 호출 하나. 내용은 omp 세션 기록에서 읽는다.
 class Question {
   public long Pane;
   public string Session, File, Id;
   public bool Approval;
+  public Local Agent; // Tern 없이 직접 띄운 omp의 질문. 아니면 null
+  public string Method;
+  public bool Whole; // 양식의 모든 칸을 그대로 돌려줄 수 있다
   public List<Item> Items = new List<Item>();
 
   // 기록의 끝에서부터 아직 끝나지 않은 승인 요청이나 질문을 찾는다. 없으면 null.
@@ -112,7 +115,8 @@ static class Sheet {
         if (type == "hidden" || type == "submit") continue;
         var before = Regex.Replace(text.ToString(), @"\s+", " ").Trim();
         text.Clear();
-        field = new Item { Kind = type == "radio" ? Kind.Radio : type == "checkbox" ? Kind.Check : Kind.Box, Group = Attr(tag, "name"), On = Has(tag, "checked") };
+        field = new Item { Kind = type == "radio" ? Kind.Radio : type == "checkbox" ? Kind.Check : Kind.Box, Group = Attr(tag, "name"), On = Has(tag, "checked"),
+          Value = Has(tag, "value") ? Attr(tag, "value") : "on", Number = type == "number" || type == "range" };
         field.Title = field.Kind == Kind.Box ? before : title;
         field.Text = field.Kind == Kind.Box ? Attr(tag, "value") : before;
         items.Add(field);
@@ -125,7 +129,7 @@ static class Sheet {
       else if (Regex.IsMatch(name, "^(label|fieldset|p|div|li|br)$")) field = null;
       else if (name == "legend" || name[0] == 'h' && name.Length == 2) { if (end && items.Count > 0) items.Last().Kind = Kind.Head; }
       else if (name == "select") select = end ? null : Attr(tag, "name");
-      else if (name == "option") { field = null; if (!end) items.Add(field = new Item { Kind = Kind.Radio, Group = select, Title = title, On = Has(tag, "selected") }); }
+      else if (name == "option") { field = null; if (!end) items.Add(field = new Item { Kind = Kind.Radio, Group = select, Title = title, On = Has(tag, "selected"), Value = Has(tag, "value") ? Attr(tag, "value") : null }); }
       else if (name == "card" && !end) { card = Attr(tag, "name"); title = ""; }
       else if (name == "card") {
         var ask = items.Skip(items.FindLastIndex(i => i.Kind != Kind.Text) + 1).Select(i => i.Text).FirstOrDefault() ?? card;
@@ -138,6 +142,22 @@ static class Sheet {
     return items;
   }
 
+  // 고른 것을 HTML 양식이 보내는 모양으로: 이름마다 값 하나, 여러 개 고르는 칸은 값 목록
+  public static Json Data(List<Item> items) {
+    var data = new Json();
+    foreach (var group in items.Where(i => i.Kind > Kind.Head && i.Group != "").GroupBy(i => i.Group)) {
+      var all = group.ToList();
+      var on = all.Where(i => i.On).Select(i => (object)(i.Value ?? i.Text)).ToArray();
+      double number;
+      if (all[0].Kind == Kind.Box) {
+        if (!all[0].Number) data[group.Key] = all[0].Text;
+        else if (double.TryParse(all[0].Text, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out number)) data[group.Key] = number;
+      }
+      else if (all[0].Kind == Kind.Check && all.Count > 1) data[group.Key] = on;
+      else if (on.Length > 0) data[group.Key] = on[0];
+    }
+    return data;
+  }
   // 고른 것을 에이전트가 읽을 한 줄로
   public static string Answer(List<Item> items) {
     var parts = new List<string>();
@@ -169,6 +189,11 @@ class Prompt : Float {
     PreviewKeyDown += (s, e) => { e.Handled = Press(e.Key == Key.ImeProcessed ? e.ImeProcessedKey : e.Key, e.Key == Key.ImeProcessed); };
     Deactivated += delegate { if (now != null) Later(); };
     new Thread(Watch) { IsBackground = true }.Start();
+    Local.Asked += question => Dispatcher.BeginInvoke((Action)(() => { queue.Add(question); if (!IsVisible) Open(); }));
+    Local.Dropped += id => Dispatcher.BeginInvoke((Action)(() => {
+      queue.RemoveAll(q => q.Id == id);
+      if (now != null && now.Id == id) { Shut(); Next(); }
+    }));
   }
   public bool Waiting { get { return queue.Count > 0; } }
   public bool Writing { get { return now != null && !now.Approval && rows.Count > 0; } }
@@ -177,7 +202,7 @@ class Prompt : Float {
   // Tern이 상태가 바뀔 때마다 한 줄씩 보내 준다. 처음에는 지금 상태를 모두 보낸다.
   void Watch() {
     while (true) {
-      try {
+      if (!Settings.Direct) try {
         using (var process = Process.Start(Core.TernStart("events --filter status_changed"))) {
           process.ErrorDataReceived += delegate { };
           process.BeginErrorReadLine();
@@ -194,6 +219,7 @@ class Prompt : Float {
     }
   }
   async void Changed(long pane, string state) {
+    if (Settings.Direct) return;
     states[pane] = state;
     if (state != "waiting_input") {
       queue.RemoveAll(q => q.Pane == pane);
@@ -240,6 +266,7 @@ class Prompt : Float {
   }
   public void Draft(string text) {
     var box = rows.Last().Item3;
+    if (box == null) return;
     box.Text = (box.Text + " " + text).Trim();
     ready = true;
     Move(rows.Count - 1);
@@ -282,8 +309,8 @@ class Prompt : Float {
       group = item.Group;
       rows.Add(Tuple.Create(item, border, box));
     }
-    all.Children.Add(Gap(Text(now.Approval ? "↑ ↓ 고르기  ·  Enter 보내기  ·  Esc 나중에  ·  F2 Tern에서 보기"
-      : "↑ ↓ 옮기기  ·  Space 고르기  ·  Enter 다음 / 보내기  ·  키를 누른 채 말해도 됩니다  ·  Esc 나중에  ·  F2 Tern에서 보기", 15, Dim), 0, 26));
+    all.Children.Add(Gap(Text((now.Approval ? "↑ ↓ 고르기  ·  Enter 보내기  ·  Esc 나중에"
+      : "↑ ↓ 옮기기  ·  Space 고르기  ·  Enter 다음 / 보내기  ·  키를 누른 채 말해도 됩니다  ·  Esc 나중에") + (now.Agent == null ? "  ·  F2 Tern에서 보기" : ""), 15, Dim), 0, 26));
     view.Content = all;
   }
   void Move(int index) {
@@ -343,6 +370,7 @@ class Prompt : Float {
     Next();
   }
   async void Visit() {
+    if (now.Agent != null) return;
     var pane = now.Pane;
     now = null;
     Hide();
