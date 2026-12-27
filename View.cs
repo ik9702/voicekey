@@ -620,7 +620,10 @@ class Slider : Float {
   }
 
   // 답변이 길면 화면 아래쪽에 겹쳐 놓는다
-  void Below() { all.Margin = new Thickness(Edge, Math.Min(36 + Board.One.Tall, Math.Max(36, Height - all.ActualHeight - 30)), Edge, 0); }
+  void Below() {
+    if (double.IsNaN(Height)) return; // 아직 연 적이 없다. 열 때 다시 잰다.
+    all.Margin = new Thickness(Edge, Math.Min(36 + Board.One.Tall, Math.Max(36, Height - all.ActualHeight - 30)), Edge, 0);
+  }
   public void Open(string[] to) {
     reply = to;
     Fit();
