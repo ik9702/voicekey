@@ -175,7 +175,8 @@ static class Sheet {
 
 class Prompt : Float {
   public event Action<Question, string, bool> Answered; // 질문, 답, 승인 여부
-  readonly List<Question> queue = new List<Question>();
+  static readonly List<Question> queue = new List<Question>();
+  public static bool Asks(string session) { return queue.Any(q => q.Session == session); }
   readonly Dictionary<long, string> states = new Dictionary<long, string>();
   readonly ScrollViewer view = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Hidden, Focusable = false, VerticalAlignment = VerticalAlignment.Center };
   readonly List<Tuple<Item, Border, TextBox>> rows = new List<Tuple<Item, Border, TextBox>>();
