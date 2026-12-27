@@ -259,6 +259,9 @@ class Follower {
   public string Status = "", Answer;
   public string[] Steps = new string[0]; // 에이전트가 일하면서 적은 설명의 마지막 네 개. 끝이 지금 하는 일이다.
   public bool Working = true, Ended;
+  public string Suggest; // 이 답변에 이어 할 만한 말
+  string turn; // 마지막 답변의 ID
+  DateTime until;
   public bool Found { get { return file != null; } }
   public TimeSpan Took { get { return (Working ? DateTime.UtcNow : finished) - Sent; } }
 
@@ -306,6 +309,8 @@ class Follower {
       : name.StartsWith("Web") ? "웹에서 찾는 중" : name == "Bash" ? "명령을 실행하는 중" : "작업하는 중";
   }
 
+  // 추천은 답변보다 몇 초 늦게 적힌다. 안 나올 때도 있으니 1분만 찾는다.
+  public void Advise() { if (turn != null && Suggest == null && DateTime.UtcNow < until) Suggest = Offer.Find(file, turn); }
   public void Poll() {
     foreach (var path in file != null ? new[] { file } : Files().ToArray()) {
       bool anew;
@@ -359,6 +364,7 @@ class Follower {
       if (Get(entry, "customType") == "session_exit" && Working) { Working = false; finished = Time(entry); Answer = "세션이 종료됐습니다."; }
     }
     if (Get(entry, "type") != "message") return;
+    turn = Suggest = null;
     if (IsUser(entry)) { Ended = !Working; return; } // 답이 끝난 뒤의 새 말은 이 카드의 일이 아니다
     var message = (Json)entry["message"];
     Status = "";
@@ -376,10 +382,36 @@ class Follower {
       return;
     }
     finished = Time(entry);
+    turn = Get(entry, "id"); until = DateTime.UtcNow.AddMinutes(1);
     if (text.StartsWith("Not logged in")) text = "Claude Code에 로그인되어 있지 않습니다. 터미널에서 claude를 실행해 로그인한 뒤 다시 말해 주세요.";
     if (stop == "error" || stop == "aborted") text = (text + "\n\n" + (stop == "error" ? "오류: " + Get(message, "errorMessage") : "중단됐습니다.")).Trim();
     else if (text == "") text = "(글로 된 답변이 없습니다)";
     Answer = Answer == null ? text : Answer + "\n\n────────\n\n" + text; // 후속 보고가 답변을 덮지 않게
+  }
+}
+
+// omp가 답변 뒤에 입력칸에 흐리게 띄우는 추천 문장. omp의 history.db에 답변마다 적힌다. Windows에 든 SQLite로 읽기만 한다.
+static class Offer {
+  const string Dll = "winsqlite3.dll";
+  [DllImport(Dll)] static extern int sqlite3_open_v2(byte[] path, out IntPtr db, int flags, IntPtr vfs);
+  [DllImport(Dll, CharSet = CharSet.Unicode)] static extern int sqlite3_prepare16_v2(IntPtr db, string sql, int bytes, out IntPtr query, IntPtr tail);
+  [DllImport(Dll, CharSet = CharSet.Unicode)] static extern int sqlite3_bind_text16(IntPtr query, int at, string value, int bytes, IntPtr keep);
+  [DllImport(Dll)] static extern int sqlite3_step(IntPtr query);
+  [DllImport(Dll)] static extern IntPtr sqlite3_column_text16(IntPtr query, int at);
+  [DllImport(Dll)] static extern int sqlite3_finalize(IntPtr query);
+  [DllImport(Dll)] static extern int sqlite3_close(IntPtr db);
+  // 아직 없거나, 표가 없는 옛 omp이거나, omp가 쓰는 중이면 null
+  public static string Find(string file, string turn) {
+    var path = Path.Combine(Path.GetDirectoryName(Follower.Roots[0]), "history.db");
+    if (!File.Exists(path)) return null;
+    IntPtr db = IntPtr.Zero, query = IntPtr.Zero, copy = new IntPtr(-1); // copy: 글을 SQLite가 베껴 둔다
+    try {
+      if (sqlite3_open_v2(Encoding.UTF8.GetBytes(path + "\0"), out db, 1, IntPtr.Zero) != 0) return null;
+      if (sqlite3_prepare16_v2(db, "SELECT text FROM composer_prediction_offers WHERE session_id = ? AND turn_id = ? ORDER BY id LIMIT 1", -1, out query, IntPtr.Zero) != 0) return null;
+      sqlite3_bind_text16(query, 1, Path.GetFileNameWithoutExtension(file).Split('_').Last(), -1, copy);
+      sqlite3_bind_text16(query, 2, turn, -1, copy);
+      return sqlite3_step(query) == 100 ? Marshal.PtrToStringUni(sqlite3_column_text16(query, 0)) : null;
+    } finally { sqlite3_finalize(query); sqlite3_close(db); }
   }
 }
 
@@ -484,7 +516,7 @@ class Card {
   }
   readonly Stopwatch clock = Stopwatch.StartNew();
   int life; // 이만큼(ms) 지나면 스스로 닫힌다. 0이면 남는다.
-  string answer;
+  string answer, suggest;
   string[] steps;
   bool polling;
 
@@ -536,11 +568,12 @@ class Card {
   public async void Poll() {
     if (Follower == null || Follower.Ended || polling) return;
     polling = true;
-    try { await Task.Run((Action)Follower.Poll); } finally { polling = false; }
+    try { await Task.Run(() => { Follower.Poll(); Follower.Advise(); }); } finally { polling = false; }
     if (Gone) return;
     var look = Follower.Working ? Look.Work : Look.Done;
     var news = Follower.Answer != answer;
-    if (look == Look && !news && steps == Follower.Steps) return;
+    if (look == Look && !news && steps == Follower.Steps && suggest == Follower.Suggest) return;
+    suggest = Follower.Suggest;
     Look = look;
     answer = Follower.Answer;
     if (news) Full = false;
@@ -591,6 +624,7 @@ class App : Form {
       var target = slider.Target;
       Deliver(new Card(Look.Work, target == null ? Slider.NewName : target[1], "", "", 0) { Target = target }, text);
     };
+    Board.One.Taken += text => { if (!slider.IsVisible) Choose(); slider.Draft(text); };
     Board.Restore();
     if (Settings.First) setup.Open();
   }

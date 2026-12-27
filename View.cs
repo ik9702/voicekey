@@ -252,6 +252,8 @@ class Board : Float {
   public string[] Reading {
     get { return selected != null && selected.Answered && !Folded(selected) ? selected.Target ?? new[] { "", selected.Session } : null; }
   }
+  public event Action<string> Taken; // 추천 문장을 눌렀다
+  public string Suggest(string session) { return cards.Where(c => c.Answered && c.Session == session).Select(c => c.Follower.Suggest).FirstOrDefault(); }
   // 말을 보내서 화면에 떠 있는 세션인가
   public bool Active(string session) { return cards.Any(c => c.Follower != null && c.Session == session); }
 
@@ -470,6 +472,15 @@ class Board : Float {
     more = first.Success;
     return first.Success ? first.Value : null;
   }
+  void Advise(Panel all, Card card) {
+    var text = card.Follower.Suggest;
+    if (text == null) return;
+    var strip = Strip(Ink, 16, 8, Row(Text("추천", 14, Hue(card.Session)), Gap(Lines(text, 17, Fore, 2), 12)));
+    strip.HorizontalAlignment = HorizontalAlignment.Left;
+    strip.Cursor = Cursors.Hand;
+    strip.MouseLeftButtonUp += (s, e) => { e.Handled = true; Taken(text); };
+    all.Children.Add(Gap(strip, 0, 3));
+  }
   // 짧은 답. 화면을 가리지 않는 말풍선 하나
   UIElement Note(Card card, string text, bool more) {
     var all = new StackPanel { Margin = new Thickness(0, 10, 0, 0), HorizontalAlignment = HorizontalAlignment.Left };
@@ -478,6 +489,7 @@ class Board : Float {
     words.FontWeight = FontWeights.SemiBold;
     all.Children.Add(Strip(Ink, 17, 9, Row(words, Gap(Cross(card), 8, 0, -12))));
     var hint = Gap(Strip(Ink, 16, 6, Row(Text(more ? "▾ 눌러서 전체 보기" : "", 14, Hue(card.Session)), Gap(Text(Hint(card), 14, Dim), more ? 16 : 0))), 0, 3);
+    Advise(all, card);
     all.Children.Add(hint);
     if (more) {
       all.Cursor = Cursors.Hand;
@@ -513,6 +525,7 @@ class Board : Float {
     var more = Text("▾ 마우스 휠로 더 보기", 14, Hue(card.Session));
     live.Add(() => more.Visibility = article != null && article.VerticalOffset < article.ScrollableHeight - 1 ? Visibility.Visible : Visibility.Hidden);
     all.Children.Add(Gap(more, 0, 6));
+    Advise(all, card);
     return all;
   }
 
@@ -600,6 +613,7 @@ class Slider : Float {
   readonly TextBlock about = Text("", 15, Signal);
   readonly TextBox box = new TextBox { FontSize = 25, FontWeight = FontWeights.SemiBold, Foreground = Fore, CaretBrush = Signal, Background = Brushes.Transparent, BorderThickness = new Thickness(0),
     TextWrapping = TextWrapping.Wrap, MinWidth = 420, MaxWidth = 760, MaxLines = 3 };
+  readonly TextBlock ghost = new TextBlock { FontSize = 25, FontWeight = FontWeights.SemiBold, Foreground = Dim, Opacity = 0.7, TextWrapping = TextWrapping.Wrap, MaxWidth = 756, Margin = new Thickness(3, 0, 0, 0), IsHitTestVisible = false };
   List<Agent> items = new List<Agent> { null };
   int at;
   string[] reply; // 떠 있는 답변에 이어 쓰는 중이면 그 에이전트. 다른 것을 고르기 전까지만이고, 평소 고른 곳은 바꾸지 않는다.
@@ -610,7 +624,10 @@ class Slider : Float {
     InputMethod.SetPreferredImeConversionMode(box, ImeConversionModeValues.Native);
     all.Children.Add(Strip(Ink, 0, 0, tabs));
     all.Children.Add(Strip(Ink, 16, 6, about));
-    all.Children.Add(Strip(Ink, 14, 9, box));
+    var input = new Grid();
+    input.Children.Add(ghost); input.Children.Add(box);
+    all.Children.Add(Strip(Ink, 14, 9, input));
+    box.TextChanged += delegate { Advise(); };
     all.Children.Add(Gap(Strip(Ink, 16, 7, Text("Enter 보내기  ·  ← → 세션  ·  ↑ ↓ 같은 세션 안에서  ·  Tab 차례로  ·  PgUp PgDn 떠 있는 것만  ·  Esc 닫기", 15, Dim)), 0, 3));
     Content = all;
     Deactivated += delegate { Hide(); }; // 다른 창을 누르면 닫는다
@@ -619,9 +636,13 @@ class Slider : Float {
     PreviewKeyDown += (s, e) => { e.Handled = Press(e.Key); };
   }
 
+  // 답변에 이어 쓰는 중이고 아직 아무것도 안 썼으면 추천 문장
+  string Suggest { get { return reply == null || box.Text != "" ? null : Board.One.Suggest(reply[1]); } }
+  void Advise() { ghost.Text = Suggest == null ? "" : Suggest + "  (Tab)"; }
   // 답변이 길면 화면 아래쪽에 겹쳐 놓는다
   void Below() {
     if (double.IsNaN(Height)) return; // 아직 연 적이 없다. 열 때 다시 잰다.
+    Advise();
     all.Margin = new Thickness(Edge, Math.Min(36 + Board.One.Tall, Math.Max(36, Height - all.ActualHeight - 30)), Edge, 0);
   }
   public void Open(string[] to) {
@@ -664,6 +685,7 @@ class Slider : Float {
   void Pick(int index) {
     at = index;
     reply = null;
+    Advise();
     Core.Choose(items[at]);
     Draw();
   }
@@ -693,6 +715,7 @@ class Slider : Float {
     var step = Keyboard.Modifiers == ModifierKeys.Shift ? -1 : 1;
     if (box.Text == "" && (key == Key.Left || key == Key.Right)) Side(key == Key.Right ? 1 : -1);
     else if (box.Text == "" && (key == Key.Up || key == Key.Down)) Down(key == Key.Down ? 1 : -1);
+    else if (key == Key.Tab && step > 0 && Suggest != null) Draft(Suggest);
     else if (key == Key.Tab) Pick(at < 0 ? (step > 0 ? 0 : items.Count - 1) : (at + step + items.Count) % items.Count);
     else if (key == Key.Escape) Shut();
     else if (key == Key.Enter) {
