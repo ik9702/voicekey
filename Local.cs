@@ -36,7 +36,7 @@ class Local {
   public static List<Agent> List() {
     lock (all) return all.Select(a => new Agent { Id = a.id, Session = a.name, Group = a.name, Title = a.title, Program = a.kind + ".exe" }).Reverse().ToList();
   }
-  public static List<string> Busy() { lock (all) return all.Where(a => a.working).Select(a => a.name).ToList(); }
+  public static string Owner(string path) { lock (all) return all.Where(a => a.file != "" && (a.file == path || a.file == Path.GetFileNameWithoutExtension(path))).Select(a => a.name).FirstOrDefault() ?? ""; }
   static void Save() { lock (all) File.WriteAllLines(Place, all.Select(a => a.id + "\t" + a.name + "\t" + a.file + "\t" + a.title + "\t" + a.kind + "\t" + a.folder)); }
 
   public static async Task<Follower> Send(string[] target, string text) {

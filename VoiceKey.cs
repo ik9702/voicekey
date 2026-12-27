@@ -216,12 +216,12 @@ static class Core {
     foreach (var process in Process.GetProcessesByName("tern")) if (process.MainWindowHandle != IntPtr.Zero) SetForegroundWindow(process.MainWindowHandle);
   }
 
-  // 지금 일하는 에이전트들의 세션 이름
-  public static async Task<List<string>> Busy() {
-    if (Settings.Direct) return Local.Busy();
+  // 이 기록을 쓰는 에이전트의 이름. 모르면 빈 글.
+  public static async Task<string> Owner(string file) {
+    if (Settings.Direct) return Local.Owner(file);
     var agents = Agents();
-    var states = ((object[])Parse(await Tern("agents --all-windows --json"))).Cast<Json>().Where(s => (string)s["state"] == "working").Select(s => Convert.ToInt64(s["pane"])).ToList();
-    return (await agents).Where(a => states.Contains(a.Id)).Select(a => a.Session).Distinct().ToList();
+    var pane = ((object[])Parse(await Tern("agents --all-windows --json"))).Cast<Json>().Where(a => string.Equals(Follower.Get(a, "omp_session_file"), file, StringComparison.OrdinalIgnoreCase)).Select(a => Convert.ToInt64(a["pane"])).FirstOrDefault();
+    return (await agents).Where(a => a.Id == pane).Select(a => a.Session).FirstOrDefault() ?? "";
   }
 
   public static async Task<string> Transcribe(byte[] wav) {
@@ -249,7 +249,7 @@ static class Core {
 class Follower {
   static readonly string Profile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
   public static readonly string Claude = Path.Combine(Environment.GetEnvironmentVariable("CLAUDE_CONFIG_DIR") ?? Path.Combine(Profile, ".claude"), "projects");
-  static readonly string[] Roots = { Path.Combine(Profile, ".omp", "agent", "sessions"), Claude };
+  public static readonly string[] Roots = { Path.Combine(Profile, ".omp", "agent", "sessions"), Claude };
   readonly Dictionary<string, long> read = new Dictionary<string, long>();
   string file; // 보낸 말이 적힌 기록. 앞선 작업에 밀려 있으면 아직 없다.
   public readonly string Session, Text;
@@ -272,14 +272,14 @@ class Follower {
     Session = session; Text = text; Sent = sent;
     foreach (var path in Files()) { var info = new FileInfo(path); if (info.LastWriteTimeUtc < sent) read[path] = info.Length; }
   }
-  static DateTime Time(Json entry) {
+  public static DateTime Time(Json entry) {
     DateTime time;
     return DateTime.TryParse(Get(entry, "timestamp"), CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal, out time) ? time : DateTime.UtcNow;
   }
   static IEnumerable<string> Files() { return Roots.Where(Directory.Exists).SelectMany(Directory.EnumerateDirectories).SelectMany(d => Directory.EnumerateFiles(d, "*.jsonl")); }
 
   // Claude Code의 기록을 omp와 같은 모양으로 바꾼다. 대화가 아닌 줄은 null.
-  static Json Same(Json entry) {
+  public static Json Same(Json entry) {
     var type = Get(entry, "type");
     if (type == "queue-operation" && Get(entry, "operation") == "enqueue") // 일하는 중에 한 말은 여기에만 적힌다
       return new Json { { "type", "message" }, { "timestamp", Get(entry, "timestamp") }, { "message", new Json { { "role", "user" }, { "content", Get(entry, "content") } } } };
@@ -308,7 +308,10 @@ class Follower {
 
   public void Poll() {
     foreach (var path in file != null ? new[] { file } : Files().ToArray()) {
-      foreach (var line in Added(path)) {
+      bool anew;
+      var lines = Added(read, path, out anew);
+      if (anew) file = null; // 보낸 말부터 다시 찾는다
+      foreach (var line in lines) {
         Json entry;
         try { entry = Core.Parse(line) as Json; } catch (ArgumentException) { continue; }
         if (entry == null || (entry = Same(entry)) == null) continue;
@@ -320,13 +323,15 @@ class Follower {
     }
   }
 
-  string[] Added(string path) {
+  // 지난번 뒤로 기록에 더 적힌 줄들. anew: 파일을 새로 써서 처음부터 읽었다.
+  public static string[] Added(Dictionary<string, long> read, string path, out bool anew) {
     long from;
+    anew = false;
     read.TryGetValue(path, out from);
     try {
       if (new FileInfo(path).Length == from) return new string[0];
       using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete)) {
-        if (stream.Length < from) { from = 0; file = null; } // 파일을 새로 썼다: 보낸 말부터 다시 찾는다
+        if (stream.Length < from) { from = 0; anew = true; }
         var bytes = new byte[stream.Length - from];
         stream.Position = from;
         var size = 0;
@@ -375,6 +380,68 @@ class Follower {
     if (stop == "error" || stop == "aborted") text = (text + "\n\n" + (stop == "error" ? "오류: " + Get(message, "errorMessage") : "중단됐습니다.")).Trim();
     else if (text == "") text = "(글로 된 답변이 없습니다)";
     Answer = Answer == null ? text : Answer + "\n\n────────\n\n" + text; // 후속 보고가 답변을 덮지 않게
+  }
+}
+
+// 지금 마우스나 키보드를 쓰는 에이전트를 작업 기록에서 찾는다. 입력 신호에는 만든 프로그램이 적혀 있지 않아서, 그것만으로는 원격 제어나 마우스 유틸리티와 구분할 수 없다.
+class Hands {
+  const int Tail = 2 << 20; // 처음 보는 기록은 끝의 이만큼만 읽는다
+  static readonly Regex Uses = new Regex(@"\bcomputer\s*\.|\btakeover\b|SendInput|mouse_event|keybd_event|SetCursorPos|pyautogui|pynput|SendKeys");
+  static readonly Dictionary<string, long> read = new Dictionary<string, long>();
+  static readonly Dictionary<string, Hands> all = new Dictionary<string, Hands>();
+  readonly HashSet<string> open = new HashSet<string>(); // 아직 끝나지 않은 조작 명령
+  bool knows, working;
+  DateTime last; // 마지막 조작 명령이 시작하거나 끝난 때
+  // 명령이 끝난 뒤에도 뒤에서 이어 움직일 수 있어서 5분은 그 에이전트로 본다. 20분 넘게 안 끝난 명령은 에이전트가 갑자기 꺼진 것이다.
+  bool Active { get { return working && (DateTime.UtcNow - last).TotalMinutes < (open.Count > 0 ? 20 : 5); } }
+
+  // 그런 에이전트들의 기록 파일. 한 번에 한 스레드에서만 부른다.
+  public static List<string> Using() {
+    var since = DateTime.UtcNow.AddMinutes(-30);
+    foreach (var info in Follower.Roots.Where(Directory.Exists).SelectMany(r => new DirectoryInfo(r).EnumerateFiles("*.jsonl", SearchOption.AllDirectories))) {
+      if (info.LastWriteTimeUtc < since && !read.ContainsKey(info.FullName)) continue;
+      Hands hands;
+      if (!all.TryGetValue(info.FullName, out hands)) { hands = all[info.FullName] = new Hands(); read[info.FullName] = Math.Max(0, info.Length - Tail); }
+      bool anew;
+      var lines = Follower.Added(read, info.FullName, out anew);
+      if (anew) hands = all[info.FullName] = new Hands();
+      foreach (var line in lines) {
+        Json entry;
+        try { entry = Core.Parse(line) as Json; } catch (ArgumentException) { continue; } // 중간부터 읽은 첫 줄은 잘려 있다
+        if (entry != null && (entry = Follower.Same(entry)) != null) hands.Take(entry);
+      }
+    }
+    return all.Where(p => p.Value.Active).Select(p => Parent(p.Key)).Distinct().ToList();
+  }
+  // 하위 에이전트의 기록은 부른 에이전트의 기록과 이름이 같은 폴더 안에 있다.
+  static string Parent(string file) {
+    for (var folder = Path.GetDirectoryName(file); File.Exists(folder + ".jsonl"); folder = Path.GetDirectoryName(file)) file = folder + ".jsonl";
+    return file;
+  }
+
+  void Take(Json entry) {
+    if (Follower.Get(entry, "customType") == "session_exit") working = false;
+    if (Follower.Get(entry, "type") != "message") return;
+    var message = (Json)entry["message"];
+    var role = Follower.Get(message, "role");
+    if (role != "toolResult" && role != "assistant") return; // 다른 줄에는 content가 없기도 하다
+    var parts = (message["content"] as object[] ?? new object[0]).OfType<Json>();
+    if (role == "toolResult") {
+      foreach (var id in parts.Select(p => Follower.Get(p, "tool_use_id")).Concat(new[] { Follower.Get(message, "toolCallId") }))
+        if (open.Remove(id)) last = Follower.Time(entry);
+    }
+    if (role != "assistant") return;
+    working = Follower.Get(message, "stopReason") == "toolUse";
+    if (!working) { open.Clear(); last = DateTime.MinValue; return; }
+    foreach (var call in parts.Where(p => Follower.Get(p, "type") == "toolCall" || Follower.Get(p, "type") == "tool_use")) {
+      var name = Follower.Get(call, "name").ToLowerInvariant();
+      var direct = name.StartsWith("mcp__computer") || (name == "eval" || name == "bash") && Uses.IsMatch(Core.Dump(call));
+      knows |= direct;
+      // 앞에서 만들어 둔 함수나 창 변수로 조작하면 코드에 표시가 나지 않는다.
+      if (!direct && !(knows && name == "eval")) continue;
+      open.Add(Follower.Get(call, "id"));
+      last = Follower.Time(entry);
+    }
   }
 }
 

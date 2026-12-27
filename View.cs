@@ -5,6 +5,7 @@ using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text.RegularExpressions;
+using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Documents;
@@ -116,10 +117,14 @@ class Guard : Float {
   const int StayMs = 5000; // 조작 사이의 짧은 틈에는 그대로 둔다
   readonly DispatcherTimer timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(150) };
   readonly Border frame = new Border { BorderThickness = new Thickness(6) };
-  bool asking, named;
+  readonly Dictionary<string, string> names = new Dictionary<string, string>(); // 기록 파일마다 에이전트 이름. Tern에 묻는 데 2초쯤 걸려서 지난번 이름으로 먼저 띄운다.
+  readonly HashSet<string> named = new HashSet<string>(); // 이번에 뜬 뒤로 이름을 확인한 기록
+  bool asking;
+  string shown;
   DateTime asked;
 
   [DllImport("user32.dll")] static extern bool SetWindowDisplayAffinity(IntPtr window, int affinity);
+  [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr window, IntPtr after, int x, int y, int width, int height, int flags);
   public Guard() : base(false) {
     Content = frame;
     timer.Tick += delegate { Tick(); };
@@ -131,20 +136,38 @@ class Guard : Float {
     SetWindowLong(handle, -20, GetWindowLong(handle, -20) | 0x20); // TRANSPARENT
     SetWindowDisplayAffinity(handle, 0x11); // EXCLUDEFROMCAPTURE
   }
+  static bool Quiet { get { return (DateTime.UtcNow - KeyHook.Injected).TotalMilliseconds > StayMs; } }
   async void Tick() {
-    if ((DateTime.UtcNow - KeyHook.Injected).TotalMilliseconds > StayMs) { if (IsVisible) Hide(); named = false; return; }
-    // 다른 매크로 프로그램의 입력일 수도 있으니 일하는 에이전트가 있을 때만 띄운다. Tern에 묻는 데 2초쯤 걸려서, 이미 아는 것이 있으면 먼저 띄운다.
-    if (!IsVisible && Board.One.Working) Open("");
-    if (named || asking || (DateTime.UtcNow - asked).TotalMilliseconds < 2000) return;
+    if (Quiet) { Shut(); return; }
+    if (IsVisible) Place();
+    if (asking || (DateTime.UtcNow - asked).TotalMilliseconds < 500) return;
     asking = true;
     try {
-      var busy = await Core.Busy();
-      if (busy.Count > 0) { Open(busy.Count == 1 ? busy[0] : ""); named = true; }
+      var files = await Task.Run((Func<List<string>>)Hands.Using);
+      if (files.Count == 0 || Quiet) { Shut(); return; } // 찾는 사이에 끝났으면 뒤늦게 띄우지 않는다
+      string name = "";
+      if (files.Count == 1) { names.TryGetValue(files[0], out name); if (named.Add(files[0])) Learn(files[0]); }
+      Open(name ?? "");
     }
-    catch (Exception) { } // Tern이 꺼져 있으면 알릴 에이전트도 없다
+    catch (IOException) { } // 읽는 사이에 지워진 폴더. 다음에 다시 찾는다.
     finally { asking = false; asked = DateTime.UtcNow; }
   }
+  async void Learn(string file) {
+    try { names[file] = await Core.Owner(file); }
+    catch (Exception) { } // Tern이 꺼져 있으면 이름 없이 띄운다
+  }
+  void Shut() {
+    named.Clear();
+    if (IsVisible) Hide();
+  }
+  // 마우스가 있는 화면을 따라가고, 나중에 뜬 다른 "항상 위" 창에 가리지 않게 한다.
+  void Place() {
+    Fit();
+    SetWindowPos(new WindowInteropHelper(this).Handle, (IntPtr)(-1), 0, 0, 0, 0, 0x13); // TOPMOST, NOSIZE | NOMOVE | NOACTIVATE
+  }
   void Open(string session) {
+    if (IsVisible && shown == session) return;
+    shown = session;
     Fit();
     frame.BorderBrush = Hue(session);
     var line = Row(Strip(Hue(session), 15, 5, Text(session == "" ? "에이전트" : session, 23, Dark, true)), Gap(Text("마우스와 키보드를 쓰는 중입니다. 잠시 손을 떼 주세요.", 19, Fore, true), 16, 0, 18));
