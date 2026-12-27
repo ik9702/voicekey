@@ -104,7 +104,7 @@ class Setup : Float {
     WindowStartupLocation = WindowStartupLocation.CenterScreen;
     Title = "VoiceKey 설정";
     var all = new StackPanel { Width = 600, Margin = new Thickness(34, 26, 34, 28) };
-    all.Children.Add(Row(Band("VoiceKey", 22), Gap(Text("설정", 22, Fore, true), 14)));
+    all.Children.Add(Row(Band("VoiceKey"), Gap(Text("설정", 22, Fore, true), 14)));
     all.Children.Add(Gap(Text("누를 키", 14, Dim), 0, 22, 0, 6));
     change = Press("바꾸기", Ink, Fore, Grab);
     all.Children.Add(Row(key, Gap(change, 16), Gap(Press("Copilot 키로", Ink, Fore, delegate { Pick(0, Shortcut.Copilot); }), 6)));

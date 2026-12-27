@@ -100,7 +100,12 @@ class Float : Window {
     File.AppendAllText(Colors, hue + "\t" + name + "\r\n");
     return hue;
   }
-  protected static Border Band(string name, double size) { return Strip(Hue(name), 15, size / 5, Text(name, size, Dark, true)); }
+  // 이름표. 어디서나 같은 크기다. 양옆 여백은 고리가 들어갈 만큼이라 고리가 생겨도 폭이 그대로다.
+  protected static Border Band(string name, bool plain = false) {
+    var band = Strip(plain ? Touch : Hue(name), 28, 0, Text(name, 20, plain ? Hue(name) : Dark, true));
+    band.Height = 40;
+    return band;
+  }
   protected static StackPanel Row(params UIElement[] items) {
     var row = new StackPanel { Orientation = Orientation.Horizontal };
     foreach (var item in items) row.Children.Add(item);
@@ -325,11 +330,11 @@ class Board : Float {
     bool more;
     return card.Stale && !(card == selected && card.Follower.Answer != null && (card.Full || Brief(card.Follower.Answer, out more) == null));
   }
-  // 이름표. 일하는 동안에는 이름 오른쪽에서 고리가 1초에 한 바퀴 돌고, 답을 기다리는 동안에는 흐린 고리만 남는다.
-  Border Ringed(Card card, double size) {
-    var band = Band(card.Session, size);
+  // 일하는 동안에는 이름 오른쪽에서 고리가 1초에 한 바퀴 돌고, 답을 기다리는 동안에는 흐린 고리만 남는다.
+  Border Ringed(Card card) {
+    var band = Band(card.Session);
     if (card.Look != Look.Work) return band;
-    double wide = size * 0.76, thick = size / 8; // 숫자와 영문 대문자의 높이
+    double wide = 15, thick = 2.5; // 숫자와 영문 대문자의 높이
     Func<System.Windows.Shapes.Ellipse> circle = () => new System.Windows.Shapes.Ellipse { Width = wide, Height = wide, Stroke = Dark, StrokeThickness = thick };
     var turn = new RotateTransform();
     var track = circle(); track.Opacity = 0.25;
@@ -337,11 +342,13 @@ class Board : Float {
     var around = Math.PI * (wide - thick) / thick; // 점선 길이는 선 두께의 배수로 센다
     arc.StrokeDashArray = new DoubleCollection { around * 0.3, around };
     arc.RenderTransformOrigin = new Point(0.5, 0.5); arc.RenderTransform = turn;
-    var ring = new Grid { VerticalAlignment = VerticalAlignment.Center };
+    var ring = new Grid { VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Right };
     ring.Children.Add(track); ring.Children.Add(arc);
     var name = band.Child;
     band.Child = null;
-    band.Child = Row(name, Gap(ring, size / 2, size * 0.15)); // 글자는 줄 가운데보다 조금 아래에 있어서 고리도 그만큼 내린다
+    var both = new Grid();
+    both.Children.Add(name); both.Children.Add(Gap(ring, 0, 3, -21)); // 오른쪽 여백 안에 놓는다. 글자는 줄 가운데보다 조금 아래에 있어서 고리도 그만큼 내린다
+    band.Child = both;
     live.Add(() => {
       arc.Visibility = card.Follower.Status.StartsWith("질문") || Prompt.Asks(card.Session) ? Visibility.Hidden : Visibility.Visible;
       if (SystemParameters.ClientAreaAnimation) turn.Angle = (Environment.TickCount & int.MaxValue) % 1000 * 0.36; // Windows에서 애니메이션을 끈 사람에게는 돌지 않는다
@@ -350,7 +357,7 @@ class Board : Float {
   }
   // 접힌 카드. 이름만 남고, 누르거나 새 글이 오면 다시 펼쳐진다.
   UIElement Fold(Card card) {
-    var line = Row(Ringed(card, 18));
+    var line = Row(Ringed(card));
     if (card.Look == Look.Done) line.Children.Add(Gap(Text(card.Unread ? "새 답변" : "답변", 14, Fore), 12, 0, 12));
     var strip = Gap(Strip(Ink, 0, 0, line), 0, 6);
     strip.Cursor = Cursors.Hand;
@@ -393,7 +400,7 @@ class Board : Float {
   UIElement Speech(Card card) {
     var all = new StackPanel { Margin = new Thickness(0, 10, 0, 0), Background = Touch, HorizontalAlignment = HorizontalAlignment.Left };
     all.MouseLeftButtonUp += delegate { card.Close(); };
-    if (card.Session != "") all.Children.Add(Band(card.Session, 28));
+    if (card.Session != "") all.Children.Add(Band(card.Session));
     if (card.Look == Look.Listen) all.Children.Add(Strip(Ink, 17, 12, Row(Wave(), Gap(Clock(card, 22, Fore), 24))));
     else if (card.Look == Look.Wait) {
       var words = Lines(card.State, 25, Fore, 5);
@@ -436,7 +443,7 @@ class Board : Float {
       for (var i = 0; i < steps.Length - 1; i++) past.Children.Add(Gap(Row(Text("✓", 14, Hue(card.Session)), Gap(Lines(steps[i], 15, Fore, 2), 10)), 0, 6));
       all.Children.Add(Strip(Ink, 16, 10, past));
     }
-    var line = Row(Ringed(card, 18));
+    var line = Row(Ringed(card));
     if (card.Look == Look.Done) {
       if (card.Unread) line.Children.Add(Gap(new Border { Background = Hue(card.Session), Padding = new Thickness(7, 1, 7, 1), Child = Text("새 답변", 13, Dark, true) }, 12));
       if (next) line.Children.Add(Gap(Text("다음 답변: " + card.Session, 14, Fore), 18));
@@ -484,7 +491,7 @@ class Board : Float {
   // 짧은 답. 화면을 가리지 않는 말풍선 하나
   UIElement Note(Card card, string text, bool more) {
     var all = new StackPanel { Margin = new Thickness(0, 10, 0, 0), HorizontalAlignment = HorizontalAlignment.Left };
-    all.Children.Add(Band(card.Session, 23));
+    all.Children.Add(Band(card.Session));
     var words = Lines(text, 20, Fore, 8);
     words.FontWeight = FontWeights.SemiBold;
     all.Children.Add(Strip(Ink, 17, 9, Row(words, Gap(Cross(card), 8, 0, -12))));
@@ -502,7 +509,7 @@ class Board : Float {
   // 답변. 결론이 먼저 크게, 내가 한 말은 끝에 조용히.
   UIElement Article(Card card) {
     var all = new StackPanel { Margin = new Thickness(0, 0, 0, 14), Width = Wide + 20, HorizontalAlignment = HorizontalAlignment.Left };
-    var bar = Row(Ringed(card, 23), Gap(Clock(card, 15, Dim), 16));
+    var bar = Row(Ringed(card), Gap(Clock(card, 15, Dim), 16));
     if (card.Look == Look.Work) {
       var now = Gap(Text(card.Now, 15, Fore), 14);
       now.MaxWidth = 260;
@@ -671,9 +678,9 @@ class Slider : Float {
       var stack = new StackPanel();
       foreach (var i in column) {
         var name = items[i] == null ? NewName : items[i].Session;
-        var tab = i == at ? Band(name, 23) : Strip(Touch, 15, 0, Text(name, 17, items[i] == null ? Fore : Hue(name)));
+        var tab = Band(name, i != at);
+        if (i != at && items[i] == null) ((TextBlock)tab.Child).Foreground = Fore;
         tab.Cursor = Cursors.Hand;
-        tab.MinHeight = 44;
         tab.MouseLeftButtonUp += delegate { Pick(i); };
         stack.Children.Add(tab);
       }
