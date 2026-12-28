@@ -322,26 +322,45 @@ class Board : Float {
   public bool Active(string session) { return cards.Any(c => c.Follower != null && c.Session == session); }
 
   // Tern에서 일을 시작한 에이전트를 띄운다. 여기서 시킨 일이면 이미 카드가 있다.
-  public async void Attend(long pane) {
+  readonly HashSet<long> attended = new HashSet<long>();
+  public async void Attend(long pane, Func<bool> busy) {
+    if (!attended.Add(pane)) return;
     var since = DateTime.UtcNow;
     try {
       var found = await Core.Locate(pane);
-      if (found != null) await Attach(found.Item1, found.Item2, since);
+      if (found != null) await Attach(found.Item1, found.Item2, since, busy);
     } catch (Exception) { } // Tern이 꺼지는 중이거나 그 칸이 닫혔다
+    finally { attended.Remove(pane); }
   }
-  async Task Attach(Agent agent, string file, DateTime since) {
-    Follower follower = null;
-    for (var i = 0; i < 60; i++, await Task.Delay(500)) { // 새로 한 말은 상태가 바뀐 뒤에 적히기도 한다
+  // 하위 작업이 남아 있으면 답한 뒤에도 Tern의 상태는 계속 일하는 중이고, 그 작업이 깨우면 다시 일한다. 그래서 상태가 바뀔 때까지 지켜본다.
+  async Task Attach(Agent agent, string file, DateTime since, Func<bool> busy) {
+    Follower follower = null, had = null, muted = null; // had: 떠 있던 카드의 것, muted: 일하는 도중에 닫은 것
+    for (var i = 0; i < 60 || busy(); i++, await Task.Delay(500)) { // 새로 한 말은 상태가 바뀐 뒤에 적히기도 한다
       var mine = cards.FirstOrDefault(c => c.Session == agent.Session);
       if (mine != null && mine.Follower == null) continue; // 그 에이전트에게 말하는 중
-      if (mine != null && mine.Follower.Working) return;
+      if (mine != null) {
+        had = mine.Follower; muted = null;
+        if (had.Working) continue;
+      } else if (had != null) { // 닫았다. 그때까지의 답은 다시 띄우지 않는다
+        muted = had.Working ? had : null;
+        had = follower = null;
+        since = DateTime.UtcNow;
+      }
+      if (muted != null) { // 닫은 일이 끝날 때까지는 띄우지 않는다
+        await Task.Run((Action)muted.Poll);
+        if (muted.Working && !muted.Ended) continue;
+        muted = null;
+        since = DateTime.UtcNow;
+      }
       if (follower == null || follower.Ended) follower = await Task.Run(() => Follower.Join(agent.Session, file));
       else await Task.Run((Action)follower.Poll);
       if (follower == null || follower.Ended || !follower.Working && follower.Finished < since) continue; // 아직 지난번 일이다
       mine = cards.FirstOrDefault(c => c.Session == agent.Session); // 읽는 사이에 바뀌었을 수 있다
       if (mine != null && (mine.Follower == null || !mine.Follower.Ended && (mine.Follower.Working || follower.Sent < mine.Follower.Finished))) continue;
+      if (follower.Working) follower.Answer = null; // 지켜보는 사이에 다시 시작했으면 앞의 답은 새 소식이 아니다
       new Card(Look.Work, agent.Session, "", "", 0, true) { Target = new[] { agent.Id.ToString(), agent.Session } }.Follow(follower);
-      return;
+      had = follower;
+      follower = null;
     }
   }
   public void Add(Card card, bool aside) {
