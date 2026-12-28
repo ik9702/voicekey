@@ -109,6 +109,16 @@ static class Shortcut {
   static readonly Dictionary<int, string> Names = new Dictionary<int, string> { { Copilot, "Copilot 키" }, { 0xA3, "오른쪽 Ctrl" }, { 0xA5, "오른쪽 Alt" }, { 0x15, "한/영" }, { 0x19, "한자" },
     { 0x14, "Caps Lock" }, { 0x13, "Pause" }, { 0x91, "Scroll Lock" }, { 0x2D, "Insert" }, { 0x5D, "메뉴 키" }, { 0x2C, "Print Screen" }, { 0x20, "Space" } };
 
+  // 정한 키들. 키 하나는 보조 키 * 65536 + 키 번호다. 1.3까지는 하나만 mods와 key에 적었다.
+  public static int[] Saved {
+    get {
+      var keys = Settings.Get("keys");
+      return keys != "" ? keys.Split(',').Select(int.Parse).ToArray() : new[] { Of(int.Parse(Settings.Get("mods", "0")), int.Parse(Settings.Get("key", Copilot.ToString()))) };
+    }
+    set { Settings.Put("keys", string.Join(",", value)); }
+  }
+  public static int Of(int mods, int code) { return mods << 16 | code; }
+  public static string Name(int key) { return Name(key >> 16, key & 0xFFFF); }
   public static int Modifier(int code) {
     return code == 0x11 || code == 0xA2 || code == 0xA3 ? 1 : code == 0x12 || code == 0xA4 || code == 0xA5 ? 2 : code == 0x10 || code == 0xA0 || code == 0xA1 ? 4 : code == 0x5B || code == 0x5C ? 8 : 0;
   }
@@ -127,15 +137,15 @@ static class Shortcut {
 }
 
 class Setup : Float {
-  readonly TextBlock key = Text("", 20, Fore, true), about = Lines("", 14, Dim, 3), problem = Lines("", 14, Signal, 3);
+  readonly WrapPanel keys = new WrapPanel();
+  readonly TextBlock about = Lines("", 14, Dim, 3), problem = Lines("", 14, Signal, 3);
   readonly TextBox server = Box(), model = Box(), language = Box(), home = Box(), folder = Box();
   readonly PasswordBox secret = new PasswordBox { FontSize = 16, Foreground = Fore, CaretBrush = Fore, Background = Brushes.Transparent, BorderBrush = Gray, BorderThickness = new Thickness(0, 0, 0, 1), Padding = new Thickness(0, 3, 0, 3) };
   readonly CheckBox login = new CheckBox { Content = "로그인하면 자동으로 켜기", FontSize = 16, Foreground = Fore, Margin = new Thickness(0, 20, 0, 0) };
   readonly CheckBox sound = new CheckBox { Content = "효과음 내기", FontSize = 16, Foreground = Fore, Margin = new Thickness(0, 8, 0, 0) };
   readonly ComboBox mic = new ComboBox { FontSize = 15, Padding = new Thickness(8, 5, 8, 5) }, speaker = new ComboBox { FontSize = 15, Padding = new Thickness(8, 5, 8, 5) };
   readonly RadioButton tern = Choice("Tern에서 도는 에이전트에게 보내기"), direct = Choice("Tern 없이 omp를 직접 실행하기"), claude = Choice("Tern 없이 Claude Code를 직접 실행하기");
-  readonly Button change;
-  int mods, code;
+  readonly List<int> picked = new List<int>();
   public event Action Saved;
 
   public Setup() : base(true) {
@@ -145,9 +155,9 @@ class Setup : Float {
     var all = new StackPanel { Width = 600, Margin = new Thickness(34, 26, 34, 28) };
     all.Children.Add(Row(Band("VoiceKey"), Gap(Text("설정", 22, Fore, true), 14)));
     all.Children.Add(Gap(Text("누를 키", 14, Dim), 0, 22, 0, 6));
-    change = Press("바꾸기", Ink, Fore, Grab);
-    all.Children.Add(Row(key, Gap(change, 16), Gap(Press("Copilot 키로", Ink, Fore, delegate { Pick(0, Shortcut.Copilot); }), 6)));
-    all.Children.Add(Gap(about, 0, 4));
+    all.Children.Add(keys);
+    all.Children.Add(Gap(Row(Press("키 추가", Ink, Fore, Grab), Gap(Press("Copilot 키 추가", Ink, Fore, delegate { Pick(Shortcut.Copilot); }), 6)), 0, 8));
+    all.Children.Add(Gap(about, 0, 6));
     all.Children.Add(Gap(Text("받아쓰기 서버", 17, Fore, true), 0, 22));
     all.Children.Add(Lines("OpenAI와 같은 방식의 서버면 됩니다(예: https://api.openai.com/v1). 비워 두면 omp의 받아쓰기 설정을 씁니다.", 14, Dim, 3));
     Add(all, "주소", server); Add(all, "API 키", secret); Add(all, "모델", model); Add(all, "말하는 언어 (ko, en, ja …)", language);
@@ -200,7 +210,8 @@ class Setup : Float {
 
   public void Open() {
     if (IsVisible) { Activate(); return; }
-    Pick(KeyHook.Mods, KeyHook.Code);
+    picked.Clear(); picked.AddRange(Shortcut.Saved);
+    Keys();
     server.Text = Settings.Get("server"); secret.Password = Settings.Secret; model.Text = Settings.Get("model"); language.Text = Settings.Language;
     home.Text = Settings.Home; folder.Text = Settings.Folder;
     login.IsChecked = Settings.First || Settings.AtLogin;
@@ -213,20 +224,32 @@ class Setup : Float {
   void Shut() { KeyHook.Capture = null; Return(); }
 
   void Grab() {
-    key.Text = "키를 누르세요…";
-    about.Text = "Esc를 누르면 그만둡니다.";
+    about.Text = "추가할 키를 누르세요. Esc를 누르면 그만둡니다.";
     KeyHook.Grab((m, c) => Dispatcher.BeginInvoke((Action)(() => {
       if (c == Shortcut.Copilot) m = 0;
-      if (c == 0) Pick(mods, code);
-      else if (Shortcut.Allowed(m, c)) Pick(m, c);
-      else { var tried = Shortcut.Name(m, c); Pick(mods, code); about.Text = tried + "는 평소에 쓰는 키라서 정할 수 없습니다. F1~F12, 오른쪽 Ctrl, Ctrl + Alt + 글자 같은 키를 골라 주세요."; }
+      if (c == 0) Keys();
+      else if (Shortcut.Allowed(m, c)) Pick(Shortcut.Of(m, c));
+      else { Keys(); about.Text = Shortcut.Name(m, c) + "는 평소에 쓰는 키라서 정할 수 없습니다. F1~F12, 오른쪽 Ctrl, Ctrl + Alt + 글자 같은 키를 골라 주세요."; }
     })));
   }
-  void Pick(int m, int c) {
+  void Pick(int key) {
+    if (!picked.Contains(key)) picked.Add(key);
+    Keys();
+  }
+  void Keys() {
     KeyHook.Capture = null;
-    mods = m; code = c;
-    key.Text = Shortcut.Name(m, c);
-    about.Text = "누른 채 말하거나, 짧게 눌러 타자로 보냅니다. 정한 키는 다른 프로그램에서 쓸 수 없게 됩니다.";
+    keys.Children.Clear();
+    foreach (var each in picked) {
+      var key = each;
+      var chip = Row(Gap(Text(Shortcut.Name(key), 18, Fore, true), 12, 5, 12, 5));
+      if (picked.Count > 1) { // 하나는 남아야 한다
+        var remove = Press("✕", Ink, Fore, delegate { picked.Remove(key); Keys(); });
+        System.Windows.Automation.AutomationProperties.SetName(remove, Shortcut.Name(key) + " 빼기");
+        chip.Children.Add(remove);
+      }
+      keys.Children.Add(new Border { Background = Ink, Margin = new Thickness(0, 0, 6, 6), Child = chip });
+    }
+    about.Text = "누른 채 말하거나, 짧게 눌러 타자로 보냅니다. 여러 개를 정하면 어느 키로든 됩니다. 정한 키는 다른 프로그램에서 쓸 수 없게 됩니다.";
   }
   void Store() {
     var name = home.Text.Trim(); var place = Environment.ExpandEnvironmentVariables(folder.Text.Trim().Trim('"'));
@@ -234,7 +257,7 @@ class Setup : Float {
     if (server.Text.Trim() != "" && !(Uri.TryCreate(server.Text.Trim(), UriKind.Absolute, out address) && address.Scheme.StartsWith("http"))) { problem.Text = "받아쓰기 서버 주소는 http:// 나 https:// 로 시작해야 합니다."; return; }
     if (name.IndexOfAny("\"\\/:\t".ToCharArray()) >= 0 || name.StartsWith("-")) { problem.Text = "세션 이름에 쓸 수 없는 글자가 있습니다."; return; }
     if (place != "" && !Directory.Exists(place)) { problem.Text = "작업 폴더가 없습니다: " + place; return; }
-    Settings.Put("mods", mods.ToString()); Settings.Put("key", code.ToString());
+    Shortcut.Saved = picked.ToArray();
     Settings.Put("server", server.Text.Trim()); Settings.Secret = secret.Password.Trim(); Settings.Put("model", model.Text.Trim()); Settings.Put("language", language.Text.Trim());
     Settings.Put("mode", Chosen);
     Settings.Put("sound", sound.IsChecked == true ? "on" : "off");
@@ -242,7 +265,7 @@ class Setup : Float {
     Settings.Put("home", name); Settings.Put("folder", place);
     try { Settings.Save(); Settings.AtLogin = login.IsChecked == true; }
     catch (Exception error) { problem.Text = "저장하지 못했습니다: " + error.Message; return; }
-    KeyHook.Use(mods, code);
+    KeyHook.Use(Shortcut.Saved);
     Shut();
     if (Saved != null) Saved();
   }

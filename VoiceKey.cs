@@ -668,8 +668,11 @@ class App : Form {
     tray.ContextMenuStrip.Items.Add("설정…", null, delegate { setup.Open(); });
     tray.ContextMenuStrip.Items.Add("VoiceKey 종료", null, delegate { tray.Visible = false; System.Windows.Threading.Dispatcher.CurrentDispatcher.InvokeShutdown(); });
     var handle = Handle; // 창을 띄우지 않아도 BeginInvoke가 되게
-    KeyHook.Use(int.Parse(Settings.Get("mods", "0")), int.Parse(Settings.Get("key", Shortcut.Copilot.ToString())));
-    Action name = () => tray.Text = "VoiceKey · " + Shortcut.Name(KeyHook.Mods, KeyHook.Code);
+    KeyHook.Use(Shortcut.Saved);
+    Action name = () => {
+      var text = "VoiceKey · " + string.Join(", ", Shortcut.Saved.Select(k => Shortcut.Name(k)));
+      tray.Text = text.Length > 63 ? text.Substring(0, 62) + "…" : text; // Windows가 63자까지만 받는다
+    };
     name();
     setup.Saved += name;
     hook = new KeyHook(
@@ -863,10 +866,12 @@ class App : Form {
 // 콜백이 늦으면 Windows가 훅을 떼어 버리므로 전용 스레드에서 돈다.
 class KeyHook {
   const int Escape = 0x1B, Mask = 0xE8;
-  static volatile int mods, wanted = Shortcut.Copilot;
-  public static int Mods { get { return mods; } }
-  public static int Code { get { return wanted; } }
-  public static void Use(int with, int code) { mods = with; wanted = code; }
+  static volatile int[] wanted = new int[0];
+  public static void Use(int[] keys) { wanted = keys; }
+  static bool Wanted(int code) {
+    foreach (var key in wanted) if ((key & 0xFFFF) == code && (code == Shortcut.Copilot || Pressed() == key >> 16)) return true;
+    return false;
+  }
   [DllImport("user32.dll")] static extern short GetAsyncKeyState(int key);
   static int Pressed() { return new[] { 0x11, 0x12, 0x10, 0x5B, 0x5C }.Where(k => GetAsyncKeyState(k) < 0).Aggregate(0, (all, k) => all | Shortcut.Modifier(k)); }
 
@@ -915,6 +920,7 @@ class KeyHook {
   [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern IntPtr GetModuleHandle(string name);
 
   volatile bool held;
+  int holding; // 누르고 있는 키. 다른 단축키를 눌렀다 떼도 이 키를 뗄 때까지 이어진다.
   public volatile bool Waiting; // 보내기 직전인 말이 있다
   readonly Proc proc, mouse; // GC가 거두지 않게 잡아 둔다
   public bool Held { get { return held; } }
@@ -927,15 +933,16 @@ class KeyHook {
       if ((key.Flags & 0x10) != 0 && key.Code != Mask) Mark();
       var pressed = (int)message == 0x100 || (int)message == 0x104;
       if (Capture != null) { Take(key.Code, pressed); return (IntPtr)1; }
-      if (key.Code == wanted && (held || wanted == Shortcut.Copilot || Pressed() == mods)) {
+      if (held && key.Code == holding || Wanted(key.Code)) {
         if (pressed && !held) {
           held = true;
+          holding = key.Code;
           since.Restart();
           // Copilot 키는 Win+Shift+F23이다. F23만 삼키면 Win을 혼자 눌렀다 뗀 것이 되어 시작 메뉴가 열린다. Alt가 든 단축키도 같다.
           keybd_event(Mask, 0, 0, IntPtr.Zero);
           keybd_event(Mask, 0, 2, IntPtr.Zero);
           down();
-        } else if (!pressed && held) { held = false; up(since.ElapsedMilliseconds); }
+        } else if (!pressed && held && key.Code == holding) { held = false; up(since.ElapsedMilliseconds); }
         return (IntPtr)1;
       }
       if (key.Code == Escape && pressed && (held || Waiting)) { cancel(); return (IntPtr)1; }
