@@ -145,6 +145,7 @@ class Setup : Float {
   readonly CheckBox sound = new CheckBox { Content = "효과음 내기", FontSize = 16, Foreground = Fore, Margin = new Thickness(0, 8, 0, 0) };
   readonly ComboBox mic = new ComboBox { FontSize = 15, Padding = new Thickness(8, 5, 8, 5) }, speaker = new ComboBox { FontSize = 15, Padding = new Thickness(8, 5, 8, 5) };
   readonly RadioButton tern = Choice("Tern에서 도는 에이전트에게 보내기"), direct = Choice("Tern 없이 omp를 직접 실행하기"), claude = Choice("Tern 없이 Claude Code를 직접 실행하기");
+  readonly System.Windows.Controls.Slider solid = new System.Windows.Controls.Slider { Minimum = 20, Maximum = 100, TickFrequency = 5, IsSnapToTickEnabled = true, SmallChange = 5, LargeChange = 10, Margin = new Thickness(0, 6, 0, 8) };
   readonly List<int> picked = new List<int>();
   public event Action Saved;
 
@@ -169,6 +170,15 @@ class Setup : Float {
     all.Children.Add(session);
     tern.Checked += delegate { session.Visibility = Visibility.Visible; Missing(); };
     foreach (var choice in new[] { direct, claude }) choice.Checked += delegate { session.Visibility = Visibility.Collapsed; Missing(); };
+    all.Children.Add(Gap(Text("자막", 17, Fore, true), 0, 22));
+    var amount = Text("", 13, Dim);
+    solid.ValueChanged += delegate { Thin((int)solid.Value); amount.Text = "바탕 진하기 " + (int)solid.Value + "%  ·  왼쪽으로 갈수록 뒤가 비칩니다"; };
+    System.Windows.Automation.AutomationProperties.SetName(solid, "바탕 진하기");
+    all.Children.Add(Gap(amount, 0, 10));
+    all.Children.Add(solid);
+    var sample = Strip(Ink, 17, 9, Text("자막이 이렇게 보입니다", 20, Fore, true));
+    sample.HorizontalAlignment = HorizontalAlignment.Center;
+    all.Children.Add(new Border { Background = new LinearGradientBrush(Colors.White, Color.FromRgb(0x3B, 0x7D, 0xB8), 0), Padding = new Thickness(0, 14, 0, 14), Child = sample }); // 밝은 화면 위에서 읽히는지 볼 수 있게
     all.Children.Add(Gap(Text("소리", 17, Fore, true), 0, 22));
     Add(all, "마이크", mic); Add(all, "효과음을 낼 스피커", speaker);
     all.Children.Add(Gap(Lines("고른 장치가 연결돼 있지 않으면 Windows 기본 장치를 씁니다.", 14, Dim, 2), 0, 4));
@@ -200,10 +210,10 @@ class Setup : Float {
   }
   static Button Press(string name, Brush back, Brush fore, Action act) {
     var frame = new FrameworkElementFactory(typeof(Border));
-    frame.SetValue(Border.BackgroundProperty, back);
+    frame.SetValue(Border.BackgroundProperty, new TemplateBindingExtension(Control.BackgroundProperty)); // 템플릿에 붓을 바로 넣으면 얼어서 투명도를 못 바꾼다
     frame.SetValue(Border.PaddingProperty, new Thickness(16, 7, 16, 7));
     frame.AppendChild(new FrameworkElementFactory(typeof(ContentPresenter)));
-    var button = new Button { Content = name, FontSize = 16, Foreground = fore, Cursor = Cursors.Hand, Template = new ControlTemplate(typeof(Button)) { VisualTree = frame } };
+    var button = new Button { Content = name, Background = back, FontSize = 16, Foreground = fore, Cursor = Cursors.Hand, Template = new ControlTemplate(typeof(Button)) { VisualTree = frame } };
     button.Click += delegate { act(); };
     return button;
   }
@@ -217,11 +227,12 @@ class Setup : Float {
     login.IsChecked = Settings.First || Settings.AtLogin;
     sound.IsChecked = Settings.Get("sound") != "off";
     List(mic, true); List(speaker, false);
+    solid.Value = Solid;
     (Settings.Mode == "tern" ? tern : Settings.Mode == "claude" ? claude : direct).IsChecked = true;
     Missing();
     Take();
   }
-  void Shut() { KeyHook.Capture = null; Return(); }
+  void Shut() { KeyHook.Capture = null; Thin(Solid); Return(); }
 
   void Grab() {
     about.Text = "추가할 키를 누르세요. Esc를 누르면 그만둡니다.";
@@ -262,6 +273,7 @@ class Setup : Float {
     Settings.Put("mode", Chosen);
     Settings.Put("sound", sound.IsChecked == true ? "on" : "off");
     Keep(mic, true); Keep(speaker, false);
+    Settings.Put("solid", ((int)solid.Value).ToString());
     Settings.Put("home", name); Settings.Put("folder", place);
     try { Settings.Save(); Settings.AtLogin = login.IsChecked == true; }
     catch (Exception error) { problem.Text = "저장하지 못했습니다: " + error.Message; return; }
