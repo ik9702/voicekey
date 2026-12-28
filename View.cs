@@ -233,14 +233,19 @@ class Board : Float {
   readonly StackPanel stack = new StackPanel(), column = new StackPanel { Margin = new Thickness(Edge, 26, 0, 70) }; // column: 카드들과 그 아래 옮기기 버튼
   readonly TranslateTransform shift = new TranslateTransform(); // 잠시 옮겨 둔 만큼
   Vector moved;
-  StackPanel handle;
-  Border reset;
+  bool hidden; // 숨기기를 눌렀다. 키를 누르거나 직접 시킨 일이 생기면 다시 보인다.
+  Border grip, reset;
   readonly Border shade = new Border { HorizontalAlignment = HorizontalAlignment.Left, Width = Edge + Wide + 260, Visibility = Visibility.Collapsed };
   readonly DispatcherTimer timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(50) };
   readonly List<Action> live = new List<Action>(); // 시간, 소리 크기처럼 계속 바뀌는 것
   Card selected, back; // back: 말하거나 안내가 뜨기 전에 보고 있던 카드
   Card articleOf; string articleText; ScrollViewer article; // 다른 카드가 바뀌어도 읽던 자리를 지킨다
   int ticks;
+  const int DwellMs = 300; // 지나가는 마우스에는 펼치지 않고, 잠깐 벗어나도 접지 않는다
+  readonly Dictionary<Card, UIElement> drawn = new Dictionary<Card, UIElement>();
+  Card peek, aim; // peek: 마우스를 올려 잠시 전체를 펼친 카드, aim: 지금 마우스가 있는 카드
+  DateTime aimed;
+  Rect rest; // 펼치기 전에 카드가 있던 자리. 펼친 모양이 더 작아도 마우스가 벗어난 것으로 치지 않게.
 
   Board() : base(false) {
     // 답을 펼쳤을 때 글자 뒤에 깔리는 그늘. 흰 화면 위에서도 읽혀야 한다.
@@ -258,17 +263,31 @@ class Board : Float {
     var root = new Grid { VerticalAlignment = VerticalAlignment.Top };
     root.Children.Add(shade);
     column.Children.Add(stack);
-    column.Children.Add(handle = Handle());
+    column.Children.Add(Handle());
     root.Children.Add(column);
     root.RenderTransform = shift;
     Content = root;
     timer.Tick += delegate { Tick(); };
-    Chase(false, () => { Shift(moved); Render(); });
+    Chase(false, () => {
+      if (peek != null) { peek = null; Render(); UpdateLayout(); }
+      Shift(moved); Render();
+    });
     column.SizeChanged += delegate { if (Resized != null) Resized(); };
   }
-  // 뒤의 버튼을 가릴 때 쓰는 작은 버튼. 끌면 끈 만큼, 그냥 누르면 조금 아래로 옮겨 가고, 옮긴 동안에만 "제자리"가 보인다.
+  public void Reveal() {
+    if (!hidden) return;
+    hidden = false;
+    foreach (var card in cards) card.Since = DateTime.UtcNow; // 숨긴 사이에 접힌 답도 펼쳐서 보여 준다
+    Fit();
+    Render();
+  }
+  // 뒤의 버튼을 가릴 때 쓰는 작은 버튼들. 화살표는 끌면 끈 만큼, 그냥 누르면 조금 아래로 옮겨 가고, 옮긴 동안에만 "제자리"가 보인다.
   StackPanel Handle() {
-    var grip = Strip(Ink, 9, 3, Text("↕", 13, Dim));
+    grip = Gap(Strip(Ink, 9, 3, Text("↕", 13, Dim)), 0, 0, 4);
+    var hide = Strip(Ink, 9, 3, Text("숨기기", 13, Fore));
+    hide.Cursor = Cursors.Hand;
+    hide.ToolTip = "단축키를 누르면 다시 보입니다";
+    hide.MouseLeftButtonUp += delegate { hidden = true; peek = null; Render(); if (Resized != null) Resized(); };
     reset = Gap(Strip(Ink, 9, 3, Text("↺ 제자리", 13, Fore)), 4);
     reset.Visibility = Visibility.Collapsed;
     grip.Cursor = Cursors.SizeAll; reset.Cursor = Cursors.Hand;
@@ -281,7 +300,7 @@ class Board : Float {
     };
     grip.MouseLeftButtonUp += delegate { if (!grip.IsMouseCaptured) return; grip.ReleaseMouseCapture(); if (!dragged) Shift(moved + new Vector(0, 120)); };
     reset.MouseLeftButtonUp += delegate { Shift(new Vector()); };
-    return Gap(Row(grip, reset), 0, 6);
+    return Gap(Row(grip, hide, reset), 0, 6);
   }
   void Shift(Vector to) {
     moved = new Vector(Math.Max(-Edge, Math.Min(to.X, Width - Edge - 200)), Math.Max(-26, Math.Min(to.Y, Height - 60 - column.ActualHeight)));
@@ -296,7 +315,7 @@ class Board : Float {
   public bool Working { get { return cards.Any(c => c.Follower != null && c.Look == Look.Work); } }
   // 지금 펼쳐져 있는 답변을 쓴 에이전트. 없으면 null. 다시 켜서 ID를 모르면 이름으로 보낸다.
   public string[] Reading {
-    get { return selected != null && selected.Answered && !Folded(selected) ? selected.Target ?? new[] { "", selected.Session } : null; }
+    get { return !hidden && selected != null && selected.Answered && !Folded(selected) ? selected.Target ?? new[] { "", selected.Session } : null; }
   }
   public event Action<string> Taken; // 추천 문장을 눌렀다
   public string Suggest(string session) { return cards.Where(c => c.Answered && c.Session == session).Select(c => c.Follower.Suggest).FirstOrDefault(); }
@@ -329,6 +348,7 @@ class Board : Float {
   public void Add(Card card, bool aside) {
     if (cards.Count == 0) Fit();
     cards.Add(card);
+    if (!aside) Reveal();
     if (aside && selected != null) { Render(); return; }
     if (selected == null || selected.Follower != null) back = selected;
     Select(card);
@@ -351,7 +371,7 @@ class Board : Float {
   // 답을 읽거나 말하는 중이면 끼어들지 않고 표시만 한다.
   public void Arrived(Card card) {
     if (card == selected) return;
-    if (selected == null || selected.Follower != null && !selected.Answered) Select(card);
+    if (peek == null && (selected == null || selected.Follower != null && !selected.Answered)) Select(card);
     else { card.Unread = true; Render(); }
   }
   Card Next(Card but) { return cards.FirstOrDefault(c => c != but && c.Unread) ?? cards.FirstOrDefault(c => c != but && c.Answered); }
@@ -389,6 +409,38 @@ class Board : Float {
     if (ticks++ % 12 == 0) foreach (var card in cards.ToArray()) card.Poll();
     foreach (var update in live.ToArray()) update();
     if (cards.Any(c => c.Stale != c.Drawn || c.Telling != c.Said)) Render();
+    if (!IsVisible) return;
+    var cursor = Forms.Cursor.Position;
+    var at = PointFromScreen(new Point(cursor.X, cursor.Y));
+    // IsMouseOver는 카드가 가만히 있는 마우스 밑으로 왔을 때를 놓친다
+    Hover(WindowFromPoint(cursor) == new WindowInteropHelper(this).Handle ? drawn.Where(d => Area(d.Value).Contains(at)).Select(d => d.Key).FirstOrDefault() : null, at);
+  }
+  [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(System.Drawing.Point point);
+  // 답이 줄어 있는 카드에 마우스를 올리면 전체를 펼치고, 치우면 되돌린다. 긴 답을 펼쳐 읽는 중에는 다른 카드를 펼치지 않는다.
+  void Hover(Card over, Point at) {
+    if (Mouse.Captured != null) return;
+    if (peek != null && (rest.Contains(at) || Area(drawn[peek]).Contains(at))) over = peek;
+    else if (over != null && (peek == null && shade.Visibility == Visibility.Visible || !Shortened(over))) over = null;
+    if (over != aim) { aim = over; aimed = DateTime.UtcNow; }
+    if (aim == peek || (DateTime.UtcNow - aimed).TotalMilliseconds < DwellMs) return;
+    if (aim != null) { rest = Area(drawn[aim]); aim.Unread = false; }
+    peek = aim;
+    Render();
+  }
+  Rect Area(UIElement item) { return item.TransformToAncestor(this).TransformBounds(new Rect(item.RenderSize)); }
+  bool Shortened(Card card) {
+    if (card.Follower == null || card.Follower.Answer == null) return false;
+    if (card != selected || Folded(card)) return true;
+    bool more;
+    Brief(card.Follower.Answer, out more);
+    return more && !card.Full;
+  }
+  // 마우스를 올려 펼친 답. 누르면 마우스를 치워도 펼쳐 둔다.
+  UIElement Glance(Card card, string brief) {
+    var all = (FrameworkElement)(brief != null ? Note(card, brief, false) : Article(card));
+    all.Cursor = Cursors.Hand;
+    all.MouseLeftButtonUp += delegate { peek = null; card.Full = brief == null; card.Since = DateTime.UtcNow; Select(card); };
+    return all;
   }
   // 길게 펼친 답은 읽는 중이므로 접지 않는다.
   bool Folded(Card card) {
@@ -435,22 +487,32 @@ class Board : Float {
     KeyHook.Reading(Reading == null ? null : selected);
     live.Clear();
     stack.Children.Clear();
-    if (cards.Count == 0) { timer.Stop(); article = null; articleOf = null; Hide(); return; }
+    drawn.Clear();
+    if (cards.Count == 0) { timer.Stop(); article = null; articleOf = null; peek = null; Hide(); return; }
     var open = selected != null && selected.Follower != null && selected.Follower.Answer != null;
     var more = false;
     var brief = open && !selected.Full ? Brief(selected.Follower.Answer, out more) : null;
     foreach (var card in cards) { card.Drawn = card.Stale; card.Said = card.Telling; }
-    var dark = open && brief == null;
+    var full = open && brief == null;
+    var shown = cards.Where(c => c.Follower == null || !cards.Any(n => n.Follower == null && n.Session == c.Session)).ToArray();
+    if (full || peek != null && (!shown.Contains(peek) || peek.Follower.Answer == null)) peek = null;
+    var cut = false;
+    var glance = peek == null ? null : Brief(peek.Follower.Answer, out cut);
+    if (cut) glance = null;
+    var dark = full || peek != null && glance == null;
     if (dark && shade.Visibility != Visibility.Visible) shade.BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(160)));
     shade.Visibility = dark ? Visibility.Visible : Visibility.Collapsed;
     // 길게 펼친 답은 화면을 꽉 채우므로 읽는 동안에는 제자리에 둔다.
-    handle.Visibility = dark ? Visibility.Collapsed : Visibility.Visible;
-    shift.X = dark ? 0 : moved.X; shift.Y = dark ? 0 : moved.Y;
+    grip.Visibility = dark ? Visibility.Collapsed : Visibility.Visible;
+    reset.Visibility = !dark && moved.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+    // 마우스를 올려 펼친 답은 옮기지 않는다. 마우스 밑에서 벗어나면 도로 접힌다.
+    shift.X = full ? 0 : moved.X; shift.Y = full ? 0 : moved.Y;
     var next = Next(selected);
     // 뜬 순서대로 쌓아서, 새 알림은 이미 있던 것 아래에 붙는다. 같은 에이전트에게 말하는 동안에는 앞의 카드를 가려서 이름표가 둘이 되지 않게 한다. 취소하면 다시 나온다.
-    foreach (var card in cards.Where(c => c.Follower == null || !cards.Any(n => n.Follower == null && n.Session == c.Session)))
-      stack.Children.Add(card.Follower == null ? Speech(card) : Folded(card) ? Fold(card) : !open || card != selected ? Follow(card, card == next) : brief != null ? Note(card, brief, more) : Article(card));
-    if (!IsVisible) Show();
+    foreach (var card in shown)
+      stack.Children.Add(drawn[card] = card == peek ? Glance(card, glance) : card.Follower == null ? Speech(card) : Folded(card) ? Fold(card) : !open || card != selected ? Follow(card, card == next) : brief != null ? Note(card, brief, more) : Article(card));
+    if (hidden) Hide();
+    else if (!IsVisible) Show();
   }
   TextBlock Clock(Card card, double size, Brush color) {
     var text = Text(card.Time, size, color);
@@ -572,7 +634,7 @@ class Board : Float {
     return all;
   }
 
-  string Hint(Card card) { return "키를 짧게 누르면 이어 쓰기  ·  Enter " + (Next(card) == null ? "닫기" : "다음 답변"); }
+  string Hint(Card card) { return card == peek ? "누르면 펼쳐 두기" : "키를 짧게 누르면 이어 쓰기  ·  Enter " + (Next(card) == null ? "닫기" : "다음 답변"); }
   // 답변. 결론이 먼저 크게, 내가 한 말은 끝에 조용히.
   UIElement Article(Card card) {
     var all = new StackPanel { Margin = new Thickness(0, 0, 0, 14), Width = Wide + 20, HorizontalAlignment = HorizontalAlignment.Left };
@@ -594,7 +656,7 @@ class Board : Float {
       article = new ScrollViewer { Content = body, VerticalScrollBarVisibility = ScrollBarVisibility.Hidden, Focusable = false };
       articleOf = card; articleText = text;
     } else ((Panel)article.Parent).Children.Remove(article);
-    article.MaxHeight = Height * 0.6;
+    article.MaxHeight = card == peek ? Math.Max(160, Math.Min(Height * 0.6, Height - rest.Top - 200)) : Height * 0.6;
     all.Children.Add(Gap(article, 0, 12));
     var more = Text("▾ 마우스 휠로 더 보기", 14, Hue(card.Session));
     live.Add(() => more.Visibility = article != null && article.VerticalOffset < article.ScrollableHeight - 1 ? Visibility.Visible : Visibility.Hidden);

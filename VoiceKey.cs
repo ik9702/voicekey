@@ -680,6 +680,7 @@ class App : Form {
     new Guard();
     tray.MouseUp += (sender, e) => { if (e.Button == MouseButtons.Left) Choose(); };
     tray.ContextMenuStrip = new ContextMenuStrip();
+    tray.ContextMenuStrip.Items.Add("자막 다시 보이기", null, delegate { Board.One.Reveal(); });
     tray.ContextMenuStrip.Items.Add("설정…", null, delegate { setup.Open(); });
     tray.ContextMenuStrip.Items.Add("VoiceKey 종료", null, delegate { tray.Visible = false; System.Windows.Threading.Dispatcher.CurrentDispatcher.InvokeShutdown(); });
     var handle = Handle; // 창을 띄우지 않아도 BeginInvoke가 되게
@@ -765,6 +766,7 @@ class App : Form {
   // 짧게 누른 것이 아님이 확실해지면 듣는 중임을 보여 준다.
   void Listen() {
     hold.Stop();
+    Board.One.Reveal();
     var answering = slider.IsVisible ? slider.Target : Board.One.Reading;
     slider.Shut();
     meter = Microphone();
@@ -795,6 +797,7 @@ class App : Form {
     if (held >= TapMs) { if (recording) Finish(true); return; }
     Discard();
     if (card != null) card.Close();
+    Board.One.Reveal();
     if (prompt.IsVisible) { prompt.Put(); Choose(); }
     else if (prompt.Waiting && !slider.IsVisible) prompt.Open();
     else if (slider.IsVisible) Dismiss();
@@ -810,6 +813,7 @@ class App : Form {
   // 세션을 읽는 데 1초쯤 걸려서 지난번 목록을 먼저 보여 준다.
   async void Choose() {
     if (slider.IsVisible) { slider.Shut(); return; }
+    Board.One.Reveal();
     slider.Open(from = Board.One.Reading);
     try { await List(); }
     catch (Exception error) { slider.Shut(); Fail(null, error, null); }
