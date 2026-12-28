@@ -188,6 +188,7 @@ class Prompt : Float {
   public Prompt() : base(true) {
     Background = new SolidColorBrush(Color.FromArgb(0xF4, 0x0D, 0x12, 0x18));
     Content = view;
+    Chase(true, () => view.MaxHeight = Height - 80);
     PreviewKeyDown += (s, e) => { e.Handled = Press(e.Key == Key.ImeProcessed ? e.ImeProcessedKey : e.Key, e.Key == Key.ImeProcessed); };
     Deactivated += delegate { if (now != null) Later(); };
     new Thread(Watch) { IsBackground = true }.Start();

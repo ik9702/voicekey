@@ -47,6 +47,17 @@ class Float : Window {
     var scale = SystemParameters.PrimaryScreenWidth / Forms.Screen.PrimaryScreen.Bounds.Width;
     Left = area.Left * scale; Top = area.Top * scale; Width = area.Width * scale; Height = area.Height * scale;
   }
+  // 떠 있는 동안 마우스가 다른 화면으로 가면 따라간다. 끌거나 글을 고르는 중에는 기다린다.
+  protected void Chase(bool whole, Action moved) {
+    var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(200) };
+    timer.Tick += delegate {
+      if (Mouse.Captured != null) return;
+      double left = Left, top = Top;
+      Fit(whole);
+      if (left != Left || top != Top) moved();
+    };
+    IsVisibleChanged += delegate { timer.IsEnabled = IsVisible; };
+  }
 
   [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr window);
   [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
@@ -223,6 +234,7 @@ class Board : Float {
     root.RenderTransform = shift;
     Content = root;
     timer.Tick += delegate { Tick(); };
+    Chase(false, () => { Shift(moved); Render(); });
     column.SizeChanged += delegate { if (Resized != null) Resized(); };
   }
   // 뒤의 버튼을 가릴 때 쓰는 작은 버튼. 끌면 끈 만큼, 그냥 누르면 조금 아래로 옮겨 가고, 옮긴 동안에만 "제자리"가 보인다.
@@ -262,14 +274,6 @@ class Board : Float {
   // 말을 보내서 화면에 떠 있는 세션인가
   public bool Active(string session) { return cards.Any(c => c.Follower != null && c.Session == session); }
 
-  // 새로 뜨거나 키를 누를 때마다 마우스가 있는 모니터로 온다
-  public void Come() {
-    double left = Left, top = Top;
-    Fit();
-    if (!IsVisible || left == Left && top == Top) return;
-    Shift(moved);
-    Render();
-  }
   // Tern에서 일을 시작한 에이전트를 띄운다. 여기서 시킨 일이면 이미 카드가 있다.
   public async void Attend(long pane) {
     var since = DateTime.UtcNow;
@@ -294,7 +298,7 @@ class Board : Float {
     }
   }
   public void Add(Card card, bool aside) {
-    Come();
+    if (cards.Count == 0) Fit();
     cards.Add(card);
     if (aside && selected != null) { Render(); return; }
     if (selected == null || selected.Follower != null) back = selected;
@@ -317,7 +321,6 @@ class Board : Float {
   }
   // 답을 읽거나 말하는 중이면 끼어들지 않고 표시만 한다.
   public void Arrived(Card card) {
-    Come();
     if (card == selected) return;
     if (selected == null || selected.Follower != null && !selected.Answered) Select(card);
     else { card.Unread = true; Render(); }
@@ -325,7 +328,6 @@ class Board : Float {
   Card Next(Card but) { return cards.FirstOrDefault(c => c != but && c.Unread) ?? cards.FirstOrDefault(c => c != but && c.Answered); }
   // 보던 답을 닫고 다음 답을 연다. 접힌 답이면 먼저 펼친다. 답이 하나도 없으면 false.
   public bool NextAnswer() {
-    Come();
     if (selected != null && selected.Answered && Folded(selected)) { selected.Since = DateTime.UtcNow; Render(); return true; } // 접혀서 못 봤을 수 있으니 먼저 펼친다
     var closing = selected != null && selected.Answered ? selected : null;
     var next = Next(closing);
@@ -675,6 +677,7 @@ class Slider : Float {
     Content = all;
     Deactivated += delegate { Hide(); }; // 다른 창을 누르면 닫는다
     Board.One.Resized += Below;
+    Chase(false, Below);
     all.SizeChanged += delegate { Below(); };
     PreviewKeyDown += (s, e) => { e.Handled = Press(e.Key); };
   }
@@ -690,7 +693,6 @@ class Slider : Float {
   }
   public void Open(string[] to) {
     reply = to;
-    Board.One.Come();
     Fit();
     Below();
     Fill(items);
