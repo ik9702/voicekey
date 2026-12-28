@@ -223,9 +223,24 @@ static class Core {
     throw new Exception("질문 창을 닫지 못했습니다. Tern에서 답해 주세요");
   }
   [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr window);
+  [DllImport("user32.dll")] static extern bool IsIconic(IntPtr window);
+  [DllImport("user32.dll")] static extern bool ShowWindowAsync(IntPtr window, int how);
   public static async Task Visit(long pane) {
     await Tern("focus " + pane);
-    foreach (var process in Process.GetProcessesByName("tern")) if (process.MainWindowHandle != IntPtr.Zero) SetForegroundWindow(process.MainWindowHandle);
+    foreach (var process in Process.GetProcessesByName("tern")) {
+      var window = process.MainWindowHandle;
+      if (window == IntPtr.Zero) continue;
+      if (IsIconic(window)) ShowWindowAsync(window, 9); // 최소화돼 있으면 되돌린다
+      SetForegroundWindow(window);
+    }
+  }
+  // Tern을 다시 켜서 ID가 바뀌었거나 모르면 이름으로 찾는다.
+  public static async Task Visit(string[] target) {
+    long pane;
+    if (long.TryParse(target[0], out pane)) try { await Visit(pane); return; } catch (Exception) { }
+    var agent = (await Agents()).FirstOrDefault(a => a.Session == target[1]);
+    if (agent == null) throw new Exception("'" + target[1] + "' 에이전트를 Tern에서 찾지 못했습니다");
+    await Visit(agent.Id);
   }
 
   // 이 기록을 쓰는 에이전트의 이름. 모르면 빈 글.

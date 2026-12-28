@@ -30,6 +30,30 @@ class Float : Window {
     ShowInTaskbar = false; ShowActivated = active; Topmost = true; UseLayoutRounding = true;
     WindowStartupLocation = WindowStartupLocation.Manual;
     FontFamily = new FontFamily("Segoe UI, Malgun Gothic");
+    PreviewMouseLeftButtonDown += delegate { visited = false; };
+    PreviewMouseLeftButtonUp += (s, e) => { if (pressing != null) pressing.Stop(); if (visited) { visited = false; e.Handled = true; } }; // 꾹 누른 것은 누르기로 치지 않는다
+  }
+  static DispatcherTimer pressing;
+  static bool visited;
+  // 이름표를 꾹 누르면 Tern에서 그 에이전트를 연다. 카드는 누르는 사이에도 새로 그려져서, 요소가 아니라 창에서 떼는 것을 본다.
+  protected static Border Hold(Border band, string[] target) {
+    if (Settings.Direct || target == null) return band;
+    band.MouseLeftButtonDown += delegate {
+      var from = Forms.Cursor.Position;
+      if (pressing != null) pressing.Stop();
+      pressing = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(500) };
+      pressing.Tick += async delegate {
+        pressing.Stop();
+        var now = Forms.Cursor.Position;
+        if (Math.Abs(now.X - from.X) + Math.Abs(now.Y - from.Y) > 12) return;
+        visited = true;
+        Exception failed = null;
+        try { await Core.Visit(target); } catch (Exception error) { failed = error; }
+        if (failed != null) new Card(Look.Error, "", failed.Message, "", 6000);
+      };
+      pressing.Start();
+    };
+    return band;
   }
   static Brush Paint(byte a, byte r, byte g, byte b) { var brush = new SolidColorBrush(Color.FromArgb(a, r, g, b)); brush.Freeze(); return brush; }
 
@@ -366,9 +390,10 @@ class Board : Float {
     bool more;
     return card.Stale && !(card == selected && card.Follower.Answer != null && (card.Full || Brief(card.Follower.Answer, out more) == null));
   }
+  static string[] Pane(Card card) { return card.Session == Slider.NewName ? null : card.Target ?? new[] { "", card.Session }; }
   // 일하는 동안에는 이름 오른쪽에서 고리가 1초에 한 바퀴 돌고, 답을 기다리는 동안에는 흐린 고리만 남는다.
   Border Ringed(Card card) {
-    var band = Band(card.Session);
+    var band = Hold(Band(card.Session), Pane(card));
     if (card.Look != Look.Work) return band;
     double wide = 15, thick = 2.5; // 숫자와 영문 대문자의 높이
     Func<System.Windows.Shapes.Ellipse> circle = () => new System.Windows.Shapes.Ellipse { Width = wide, Height = wide, Stroke = Dark, StrokeThickness = thick };
@@ -437,7 +462,7 @@ class Board : Float {
   UIElement Speech(Card card) {
     var all = new StackPanel { Margin = new Thickness(0, 10, 0, 0), Background = Touch, HorizontalAlignment = HorizontalAlignment.Left };
     all.MouseLeftButtonUp += delegate { card.Close(); };
-    if (card.Session != "") all.Children.Add(Band(card.Session));
+    if (card.Session != "") all.Children.Add(Hold(Band(card.Session), Pane(card)));
     if (card.Look == Look.Listen) all.Children.Add(Strip(Ink, 17, 12, Row(Wave(), Gap(Clock(card, 22, Fore), 24))));
     else if (card.Look == Look.Wait) {
       var words = Lines(card.State, 25, Fore, 5);
@@ -528,7 +553,7 @@ class Board : Float {
   // 짧은 답. 화면을 가리지 않는 말풍선 하나
   UIElement Note(Card card, string text, bool more) {
     var all = new StackPanel { Margin = new Thickness(0, 10, 0, 0), HorizontalAlignment = HorizontalAlignment.Left };
-    all.Children.Add(Band(card.Session));
+    all.Children.Add(Hold(Band(card.Session), Pane(card)));
     var words = Lines(text, 20, Fore, 8);
     words.FontWeight = FontWeights.SemiBold;
     all.Children.Add(Strip(Ink, 17, 9, Row(words, Gap(Cross(card), 8, 0, -12))));
@@ -723,7 +748,7 @@ class Slider : Float {
       var stack = new StackPanel();
       foreach (var i in column) {
         var name = items[i] == null ? NewName : items[i].Session;
-        var tab = Band(name, i != at);
+        var tab = Hold(Band(name, i != at), items[i] == null ? null : new[] { items[i].Id.ToString(), name });
         if (i != at && items[i] == null) ((TextBlock)tab.Child).Foreground = Fore;
         tab.Cursor = Cursors.Hand;
         tab.MouseLeftButtonUp += delegate { Pick(i); };

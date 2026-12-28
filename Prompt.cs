@@ -285,7 +285,7 @@ class Prompt : Float {
     rows.Clear();
     var hue = Hue(now.Session);
     var all = new StackPanel { Width = 820 };
-    all.Children.Add(Row(Band(now.Session), Gap(Text(now.Approval ? "승인해 주세요" : "답해 주세요", 28, Fore, true), 20)));
+    all.Children.Add(Row(Hold(Band(now.Session), Target), Gap(Text(now.Approval ? "승인해 주세요" : "답해 주세요", 28, Fore, true), 20)));
     var group = "";
     foreach (var item in now.Items) {
       var row = item;
