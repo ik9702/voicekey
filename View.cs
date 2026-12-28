@@ -233,8 +233,8 @@ class Board : Float {
   readonly StackPanel stack = new StackPanel(), column = new StackPanel { Margin = new Thickness(Edge, 26, 0, 70) }; // column: 카드들과 그 아래 옮기기 버튼
   readonly TranslateTransform shift = new TranslateTransform(); // 잠시 옮겨 둔 만큼
   Vector moved;
-  bool hidden; // 숨기기를 눌렀다. 키를 누르거나 직접 시킨 일이 생기면 다시 보인다.
-  Border grip, reset;
+  bool hidden; // 숨기기를 눌러 버튼만 남았다. 보이기나 단축키를 누르거나 직접 시킨 일이 생기면 다시 보인다.
+  Border grip, hide, reset;
   readonly Border shade = new Border { HorizontalAlignment = HorizontalAlignment.Left, Width = Edge + Wide + 260, Visibility = Visibility.Collapsed };
   readonly DispatcherTimer timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(50) };
   readonly List<Action> live = new List<Action>(); // 시간, 소리 크기처럼 계속 바뀌는 것
@@ -284,10 +284,9 @@ class Board : Float {
   // 뒤의 버튼을 가릴 때 쓰는 작은 버튼들. 화살표는 끌면 끈 만큼, 그냥 누르면 조금 아래로 옮겨 가고, 옮긴 동안에만 "제자리"가 보인다.
   StackPanel Handle() {
     grip = Gap(Strip(Ink, 9, 3, Text("↕", 13, Dim)), 0, 0, 4);
-    var hide = Strip(Ink, 9, 3, Text("숨기기", 13, Fore));
+    hide = Strip(Ink, 9, 3, Text("숨기기", 13, Fore));
     hide.Cursor = Cursors.Hand;
-    hide.ToolTip = "단축키를 누르면 다시 보입니다";
-    hide.MouseLeftButtonUp += delegate { hidden = true; peek = null; Render(); if (Resized != null) Resized(); };
+    hide.MouseLeftButtonUp += delegate { if (hidden) { Reveal(); return; } hidden = true; peek = null; Render(); };
     reset = Gap(Strip(Ink, 9, 3, Text("↺ 제자리", 13, Fore)), 4);
     reset.Visibility = Visibility.Collapsed;
     grip.Cursor = Cursors.SizeAll; reset.Cursor = Cursors.Hand;
@@ -372,7 +371,7 @@ class Board : Float {
   public void Arrived(Card card) {
     if (card == selected) return;
     if (peek == null && (selected == null || selected.Follower != null && !selected.Answered)) Select(card);
-    else { card.Unread = true; Render(); }
+    else { card.Unread = card != peek; Render(); }
   }
   Card Next(Card but) { return cards.FirstOrDefault(c => c != but && c.Unread) ?? cards.FirstOrDefault(c => c != but && c.Answered); }
   // 보던 답을 닫고 다음 답을 연다. 접힌 답이면 먼저 펼친다. 답이 하나도 없으면 false.
@@ -416,7 +415,7 @@ class Board : Float {
     Hover(WindowFromPoint(cursor) == new WindowInteropHelper(this).Handle ? drawn.Where(d => Area(d.Value).Contains(at)).Select(d => d.Key).FirstOrDefault() : null, at);
   }
   [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(System.Drawing.Point point);
-  // 답이 줄어 있는 카드에 마우스를 올리면 전체를 펼치고, 치우면 되돌린다. 긴 답을 펼쳐 읽는 중에는 다른 카드를 펼치지 않는다.
+  // 답이나 진행 상황이 줄어 있는 카드에 마우스를 올리면 전체를 펼치고, 치우면 되돌린다. 긴 답을 펼쳐 읽는 중에는 다른 카드를 펼치지 않는다.
   void Hover(Card over, Point at) {
     if (Mouse.Captured != null) return;
     if (peek != null && (rest.Contains(at) || Area(drawn[peek]).Contains(at))) over = peek;
@@ -429,17 +428,22 @@ class Board : Float {
   }
   Rect Area(UIElement item) { return item.TransformToAncestor(this).TransformBounds(new Rect(item.RenderSize)); }
   bool Shortened(Card card) {
-    if (card.Follower == null || card.Follower.Answer == null) return false;
-    if (card != selected || Folded(card)) return true;
+    if (Words(card) == null) return false;
+    if (card.Look == Look.Work || card != selected || Folded(card)) return true;
     bool more;
     Brief(card.Follower.Answer, out more);
     return more && !card.Full;
   }
+  // 마우스를 올리면 보여 줄 글. 일하는 중이면 지금까지 한 말 전부
+  static string Words(Card card) { return card.Follower == null ? null : card.Look == Look.Work ? card.Follower.Report ?? card.Now : card.Follower.Answer; }
   // 마우스를 올려 펼친 답. 누르면 마우스를 치워도 펼쳐 둔다.
   UIElement Glance(Card card, string brief) {
     var all = (FrameworkElement)(brief != null ? Note(card, brief, false) : Article(card));
     all.Cursor = Cursors.Hand;
-    all.MouseLeftButtonUp += delegate { peek = null; card.Full = brief == null; card.Since = DateTime.UtcNow; Select(card); };
+    all.MouseLeftButtonUp += delegate {
+      if (card.Look != Look.Work) { peek = null; card.Full = brief == null; }
+      card.Since = DateTime.UtcNow; Select(card);
+    };
     return all;
   }
   // 길게 펼친 답은 읽는 중이므로 접지 않는다.
@@ -489,15 +493,16 @@ class Board : Float {
     stack.Children.Clear();
     drawn.Clear();
     if (cards.Count == 0) { timer.Stop(); article = null; articleOf = null; peek = null; Hide(); return; }
+    ((TextBlock)hide.Child).Text = hidden ? "보이기" : "숨기기";
     var open = selected != null && selected.Follower != null && selected.Follower.Answer != null;
     var more = false;
     var brief = open && !selected.Full ? Brief(selected.Follower.Answer, out more) : null;
     foreach (var card in cards) { card.Drawn = card.Stale; card.Said = card.Telling; }
-    var full = open && brief == null;
+    var full = !hidden && open && brief == null;
     var shown = cards.Where(c => c.Follower == null || !cards.Any(n => n.Follower == null && n.Session == c.Session)).ToArray();
-    if (full || peek != null && (!shown.Contains(peek) || peek.Follower.Answer == null)) peek = null;
+    if (full || peek != null && (!shown.Contains(peek) || Words(peek) == null)) peek = null;
     var cut = false;
-    var glance = peek == null ? null : Brief(peek.Follower.Answer, out cut);
+    var glance = peek == null || peek.Look == Look.Work ? null : Brief(peek.Follower.Answer, out cut);
     if (cut) glance = null;
     var dark = full || peek != null && glance == null;
     if (dark && shade.Visibility != Visibility.Visible) shade.BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(160)));
@@ -509,10 +514,9 @@ class Board : Float {
     shift.X = full ? 0 : moved.X; shift.Y = full ? 0 : moved.Y;
     var next = Next(selected);
     // 뜬 순서대로 쌓아서, 새 알림은 이미 있던 것 아래에 붙는다. 같은 에이전트에게 말하는 동안에는 앞의 카드를 가려서 이름표가 둘이 되지 않게 한다. 취소하면 다시 나온다.
-    foreach (var card in shown)
+    if (!hidden) foreach (var card in shown)
       stack.Children.Add(drawn[card] = card == peek ? Glance(card, glance) : card.Follower == null ? Speech(card) : Folded(card) ? Fold(card) : !open || card != selected ? Follow(card, card == next) : brief != null ? Note(card, brief, more) : Article(card));
-    if (hidden) Hide();
-    else if (!IsVisible) Show();
+    if (!IsVisible) Show();
   }
   TextBlock Clock(Card card, double size, Brush color) {
     var text = Text(card.Time, size, color);
@@ -648,12 +652,16 @@ class Board : Float {
     if (card.Look != Look.Work) bar.Children.Add(Gap(Text(Hint(card), 14, Dim), 16));
     bar.Children.Add(Cross(card));
     all.Children.Add(Strip(Ink, 0, 0, bar));
-    var text = card.Follower.Answer;
+    var report = card == peek && card.Look == Look.Work;
+    var text = report ? Words(card) : card.Follower.Answer;
     if (article == null || articleOf != card || articleText != text) {
+      var latest = report && (articleOf != card || article == null || article.VerticalOffset >= article.ScrollableHeight - 1); // 올려서 앞의 말을 읽는 중이 아니면 맨 끝의 새 말을 보여 준다
+      var before = report && !latest ? article.VerticalOffset : 0;
       var body = new StackPanel { Background = Touch };
-      Fill(body, text, Hue(card.Session));
+      Fill(body, text, Hue(card.Session), !report);
       body.Children.Add(Gap(new Border { BorderBrush = Gray, BorderThickness = new Thickness(2, 0, 0, 0), Padding = new Thickness(14, 0, 0, 0), Child = Lines(card.Follower.Text, 15, Dim, 5) }, 0, 20));
       article = new ScrollViewer { Content = body, VerticalScrollBarVisibility = ScrollBarVisibility.Hidden, Focusable = false };
+      if (latest) article.ScrollToEnd(); else article.ScrollToVerticalOffset(before);
       articleOf = card; articleText = text;
     } else ((Panel)article.Parent).Children.Remove(article);
     article.MaxHeight = card == peek ? Math.Max(160, Math.Min(Height * 0.6, Height - rest.Top - 200)) : Height * 0.6;
@@ -687,12 +695,12 @@ class Board : Float {
   }
 
   // ponytail: 제목, 굵게, 코드, 목록, 표의 줄만 다듬는다. 표를 제대로 그리려면 WebView2로 바꾼다.
-  static void Fill(Panel body, string markdown, Brush hue) {
+  static void Fill(Panel body, string markdown, Brush hue, bool headline) {
     markdown = markdown.Replace("\r", "").Trim();
     // 첫 줄이 짧거나 굵은 글씨로 시작하면 그것이 결론이다.
     var first = Regex.Match(markdown, @"^(?:#{1,6} +(?<h>[^\n]+)|\*\*(?<h>[^*\n]+)\*\*|(?<h>[^\n|`:\-][^\n|`]*))(?=\s|$)");
     var head = Regex.Replace(first.Groups["h"].Value, @"\*\*|`", "").Trim();
-    if (first.Success && head.Length <= 60) {
+    if (headline && first.Success && head.Length <= 60) {
       var big = Text(head, head.Length <= 22 ? 38 : 27, Fore, true);
       big.TextWrapping = TextWrapping.Wrap;
       body.Children.Add(Gap(big, 0, 0, 0, 10));

@@ -285,6 +285,7 @@ class Follower {
   readonly List<string> notes = new List<string>();
   public string Status = "", Answer;
   public string[] Steps = new string[0]; // 에이전트가 일하면서 적은 설명의 마지막 네 개. 끝이 지금 하는 일이다.
+  public string Report; // 이번에 일하면서 한 말 전부. 답하면 비운다.
   public bool Working = true, Ended;
   public string Suggest; // 이 답변에 이어 할 만한 말
   string turn; // 마지막 답변의 ID
@@ -421,12 +422,14 @@ class Follower {
     if (Working) {
       var call = (message["content"] as object[] ?? new object[0]).OfType<Json>().FirstOrDefault(p => Get(p, "type") == "tool_use");
       if (call != null) Status = Doing(call);
+      if (text != "") Report = Report == null ? text : Report + "\n\n" + text;
       var note = Regex.Replace(text.Split('\n')[0], @"[*`#]", "").Trim();
       if (note == "") return;
       notes.Add(note.Length > 110 ? note.Substring(0, 109) + "…" : note);
       Steps = notes.Skip(notes.Count - 4).ToArray();
       return;
     }
+    Report = null;
     finished = Time(entry);
     turn = Get(entry, "id"); until = DateTime.UtcNow.AddMinutes(1);
     if (text.StartsWith("Not logged in")) text = "Claude Code에 로그인되어 있지 않습니다. 터미널에서 claude를 실행해 로그인한 뒤 다시 말해 주세요.";
@@ -680,7 +683,6 @@ class App : Form {
     new Guard();
     tray.MouseUp += (sender, e) => { if (e.Button == MouseButtons.Left) Choose(); };
     tray.ContextMenuStrip = new ContextMenuStrip();
-    tray.ContextMenuStrip.Items.Add("자막 다시 보이기", null, delegate { Board.One.Reveal(); });
     tray.ContextMenuStrip.Items.Add("설정…", null, delegate { setup.Open(); });
     tray.ContextMenuStrip.Items.Add("VoiceKey 종료", null, delegate { tray.Visible = false; System.Windows.Threading.Dispatcher.CurrentDispatcher.InvokeShutdown(); });
     var handle = Handle; // 창을 띄우지 않아도 BeginInvoke가 되게
