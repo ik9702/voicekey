@@ -222,7 +222,10 @@ class Prompt : Float {
   }
   async void Changed(long pane, string state) {
     if (Settings.Direct) return;
+    string old;
+    states.TryGetValue(pane, out old);
     states[pane] = state;
+    if (state == "working" && old != state) Board.One.Attend(pane);
     if (state != "waiting_input") {
       queue.RemoveAll(q => q.Pane == pane);
       if (now != null && now.Pane == pane) { Shut(); Next(); }

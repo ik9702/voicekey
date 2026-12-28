@@ -3,6 +3,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -65,6 +66,43 @@ static class Settings {
   }
 }
 
+// 마이크와 스피커. 번호는 꽂고 뺄 때마다 바뀌어서 Windows가 장치에 붙인 ID로 기억한다.
+class Audio {
+  public string Id, Name;
+  public override string ToString() { return Name; }
+
+  [DllImport("winmm.dll")] static extern int waveInGetNumDevs();
+  [DllImport("winmm.dll")] static extern int waveOutGetNumDevs();
+  [DllImport("winmm.dll", CharSet = CharSet.Unicode)] static extern int waveInMessage(IntPtr device, int message, StringBuilder text, IntPtr size);
+  [DllImport("winmm.dll", CharSet = CharSet.Unicode)] static extern int waveOutMessage(IntPtr device, int message, StringBuilder text, IntPtr size);
+  static List<string> Ids(bool mic) {
+    return Enumerable.Range(0, mic ? waveInGetNumDevs() : waveOutGetNumDevs()).Select(i => {
+      var id = new StringBuilder(256);
+      if (mic) waveInMessage((IntPtr)i, 0x811, id, (IntPtr)512); else waveOutMessage((IntPtr)i, 0x811, id, (IntPtr)512); // DRV_QUERYFUNCTIONINSTANCEID
+      return id.ToString();
+    }).ToList();
+  }
+  public static string Key(bool mic) { return mic ? "mic" : "speaker"; }
+  // 고른 장치의 번호. 고르지 않았거나 연결돼 있지 않으면 Windows 기본 장치인 -1.
+  public static int Index(bool mic) {
+    var id = Settings.Get(Key(mic));
+    return id == "" ? -1 : Ids(mic).IndexOf(id);
+  }
+  public static List<Audio> All(bool mic) {
+    var all = new List<Audio> { new Audio { Id = "", Name = "Windows 기본 장치" } };
+    foreach (var id in Ids(mic).Where(i => i != "")) {
+      string name;
+      using (var key = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Microsoft\Windows\CurrentVersion\MMDevices\Audio\" + (mic ? "Capture" : "Render") + @"\" + id.Split('.').Last() + @"\Properties"))
+        name = key == null ? id : key.GetValue("{a45c254e-df1c-4efd-8020-67d146a850e0},2") + " (" + key.GetValue("{b3f8fa53-0004-438e-9003-51a46e139bfc},6") + ")";
+      var same = all.Count(a => a.Name == name || a.Name.StartsWith(name + " #"));
+      all.Add(new Audio { Id = id, Name = same == 0 ? name : name + " #" + (same + 1) });
+    }
+    var saved = Settings.Get(Key(mic));
+    if (all.All(a => a.Id != saved)) all.Add(new Audio { Id = saved, Name = Settings.Get(Key(mic) + "Name") });
+    return all;
+  }
+}
+
 // 누를 키. 보조 키는 1 Ctrl, 2 Alt, 4 Shift, 8 Win을 더한 값이다.
 static class Shortcut {
   public const int Copilot = 0x86; // F23. 자판이 Win+Shift를 함께 보내므로 보조 키는 보지 않는다.
@@ -94,6 +132,7 @@ class Setup : Float {
   readonly PasswordBox secret = new PasswordBox { FontSize = 16, Foreground = Fore, CaretBrush = Fore, Background = Brushes.Transparent, BorderBrush = Gray, BorderThickness = new Thickness(0, 0, 0, 1), Padding = new Thickness(0, 3, 0, 3) };
   readonly CheckBox login = new CheckBox { Content = "로그인하면 자동으로 켜기", FontSize = 16, Foreground = Fore, Margin = new Thickness(0, 20, 0, 0) };
   readonly CheckBox sound = new CheckBox { Content = "효과음 내기", FontSize = 16, Foreground = Fore, Margin = new Thickness(0, 8, 0, 0) };
+  readonly ComboBox mic = new ComboBox { FontSize = 15, Padding = new Thickness(8, 5, 8, 5) }, speaker = new ComboBox { FontSize = 15, Padding = new Thickness(8, 5, 8, 5) };
   readonly RadioButton tern = Choice("Tern에서 도는 에이전트에게 보내기"), direct = Choice("Tern 없이 omp를 직접 실행하기"), claude = Choice("Tern 없이 Claude Code를 직접 실행하기");
   readonly Button change;
   int mods, code;
@@ -120,8 +159,11 @@ class Setup : Float {
     all.Children.Add(session);
     tern.Checked += delegate { session.Visibility = Visibility.Visible; Missing(); };
     foreach (var choice in new[] { direct, claude }) choice.Checked += delegate { session.Visibility = Visibility.Collapsed; Missing(); };
-    all.Children.Add(login);
+    all.Children.Add(Gap(Text("소리", 17, Fore, true), 0, 22));
+    Add(all, "마이크", mic); Add(all, "효과음을 낼 스피커", speaker);
+    all.Children.Add(Gap(Lines("고른 장치가 연결돼 있지 않으면 Windows 기본 장치를 씁니다.", 14, Dim, 2), 0, 4));
     all.Children.Add(sound);
+    all.Children.Add(login);
     all.Children.Add(Gap(problem, 0, 14));
     all.Children.Add(Gap(Row(Press("저장", Signal, Dark, Store), Gap(Press("취소", Ink, Fore, delegate { Shut(); }), 8)), 0, 14));
     Content = new Border { Background = new SolidColorBrush(Color.FromRgb(0x1C, 0x22, 0x29)), BorderBrush = Gray, BorderThickness = new Thickness(1),
@@ -129,6 +171,8 @@ class Setup : Float {
     MouseLeftButtonDown += (s, e) => { if (e.ButtonState == MouseButtonState.Pressed) DragMove(); };
     PreviewKeyDown += (s, e) => { if (e.Key == Key.Escape) { Shut(); e.Handled = true; } };
   }
+  static void List(ComboBox box, bool mic) { box.ItemsSource = Audio.All(mic); box.SelectedItem = box.Items.Cast<Audio>().First(a => a.Id == Settings.Get(Audio.Key(mic))); }
+  static void Keep(ComboBox box, bool mic) { var chosen = (Audio)box.SelectedItem; Settings.Put(Audio.Key(mic), chosen.Id); Settings.Put(Audio.Key(mic) + "Name", chosen.Name); }
   static RadioButton Choice(string name) { return new RadioButton { Content = name, FontSize = 16, Foreground = Fore, Margin = new Thickness(0, 8, 0, 0) }; }
   string Chosen { get { return tern.IsChecked == true ? "tern" : claude.IsChecked == true ? "claude" : "omp"; } }
   void Missing() {
@@ -161,6 +205,7 @@ class Setup : Float {
     home.Text = Settings.Home; folder.Text = Settings.Folder;
     login.IsChecked = Settings.First || Settings.AtLogin;
     sound.IsChecked = Settings.Get("sound") != "off";
+    List(mic, true); List(speaker, false);
     (Settings.Mode == "tern" ? tern : Settings.Mode == "claude" ? claude : direct).IsChecked = true;
     Missing();
     Take();
@@ -193,6 +238,7 @@ class Setup : Float {
     Settings.Put("server", server.Text.Trim()); Settings.Secret = secret.Password.Trim(); Settings.Put("model", model.Text.Trim()); Settings.Put("language", language.Text.Trim());
     Settings.Put("mode", Chosen);
     Settings.Put("sound", sound.IsChecked == true ? "on" : "off");
+    Keep(mic, true); Keep(speaker, false);
     Settings.Put("home", name); Settings.Put("folder", place);
     try { Settings.Save(); Settings.AtLogin = login.IsChecked == true; }
     catch (Exception error) { problem.Text = "저장하지 못했습니다: " + error.Message; return; }

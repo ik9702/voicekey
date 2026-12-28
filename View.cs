@@ -270,9 +270,33 @@ class Board : Float {
     Shift(moved);
     Render();
   }
-  public void Add(Card card) {
+  // Tern에서 일을 시작한 에이전트를 띄운다. 여기서 시킨 일이면 이미 카드가 있다.
+  public async void Attend(long pane) {
+    var since = DateTime.UtcNow;
+    try {
+      var found = await Core.Locate(pane);
+      if (found != null) await Attach(found.Item1, found.Item2, since);
+    } catch (Exception) { } // Tern이 꺼지는 중이거나 그 칸이 닫혔다
+  }
+  async Task Attach(Agent agent, string file, DateTime since) {
+    Follower follower = null;
+    for (var i = 0; i < 60; i++, await Task.Delay(500)) { // 새로 한 말은 상태가 바뀐 뒤에 적히기도 한다
+      var mine = cards.FirstOrDefault(c => c.Session == agent.Session);
+      if (mine != null && mine.Follower == null) continue; // 그 에이전트에게 말하는 중
+      if (mine != null && mine.Follower.Working) return;
+      if (follower == null || follower.Ended) follower = await Task.Run(() => Follower.Join(agent.Session, file));
+      else await Task.Run((Action)follower.Poll);
+      if (follower == null || follower.Ended || !follower.Working && follower.Finished < since) continue; // 아직 지난번 일이다
+      mine = cards.FirstOrDefault(c => c.Session == agent.Session); // 읽는 사이에 바뀌었을 수 있다
+      if (mine != null && (mine.Follower == null || !mine.Follower.Ended && (mine.Follower.Working || follower.Sent < mine.Follower.Finished))) continue;
+      new Card(Look.Work, agent.Session, "", "", 0, true) { Target = new[] { agent.Id.ToString(), agent.Session } }.Follow(follower);
+      return;
+    }
+  }
+  public void Add(Card card, bool aside) {
     Come();
     cards.Add(card);
+    if (aside && selected != null) { Render(); return; }
     if (selected == null || selected.Follower != null) back = selected;
     Select(card);
     timer.Start();
@@ -289,7 +313,7 @@ class Board : Float {
     foreach (var old in cards.Where(c => c != card && c.Follower != null && c.Session == card.Session).ToArray()) old.Close();
     Save();
     var unread = cards.FirstOrDefault(c => c.Unread);
-    if (unread != null) Select(unread);
+    if (unread != null && (selected == null || selected == card)) Select(unread);
   }
   // 답을 읽거나 말하는 중이면 끼어들지 않고 표시만 한다.
   public void Arrived(Card card) {
@@ -674,6 +698,12 @@ class Slider : Float {
     box.Focus();
   }
   public void Shut() { Return(); }
+  // 목록에서 그 옆의 에이전트. null은 새 세션.
+  public Agent Beside(string[] target, int step) {
+    var index = target == null ? 0 : items.FindIndex(a => a != null && a.Id.ToString() == target[0]);
+    if (index < 0) index = Math.Max(0, items.FindIndex(a => a != null && a.Session == target[1]));
+    return items[(index + step + items.Count) % items.Count];
+  }
   public void Draft(string text) {
     box.Text = (box.Text + " " + text).Trim();
     box.CaretIndex = box.Text.Length;

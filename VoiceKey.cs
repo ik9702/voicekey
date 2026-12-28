@@ -191,6 +191,18 @@ static class Core {
     var name = (await agents).Where(a => a.Id == pane).Select(a => a.Session).FirstOrDefault() ?? "에이전트";
     return await Task.Run(() => Question.Load(pane, name, file));
   }
+  // 이 칸의 에이전트와 그 기록 파일. omp가 아니거나 다른 컴퓨터에서 돌면 null. 갓 연 에이전트의 기록은 첫 말 뒤에 생긴다.
+  public static async Task<Tuple<Agent, string>> Locate(long pane) {
+    for (var i = 0; i < 5; i++, await Task.Delay(1000)) {
+      var state = ((object[])Parse(await Tern("agents --all-windows --json"))).Cast<Json>().FirstOrDefault(a => Convert.ToInt64(a["pane"]) == pane);
+      if (state == null) return null;
+      var file = state["omp_session_file"] as string;
+      if (file == null || !File.Exists(file)) continue;
+      var agent = (await Agents()).FirstOrDefault(a => a.Id == pane);
+      return agent == null ? null : Tuple.Create(agent, file);
+    }
+    return null;
+  }
   // 승인 창은 Enter가 승인, 아래 화살표 다음 Enter가 거부다. 정말 그렇게 처리됐는지 기록으로 확인한다.
   public static async Task Approve(Question question, bool yes) {
     if (!await Task.Run(() => question.Pending())) throw new Exception("이미 처리된 요청입니다");
@@ -263,6 +275,7 @@ class Follower {
   string turn; // 마지막 답변의 ID
   DateTime until;
   public bool Found { get { return file != null; } }
+  public DateTime Finished { get { return Sent + Took; } }
   public TimeSpan Took { get { return (Working ? DateTime.UtcNow : finished) - Sent; } }
 
   // 보내기 전에 만들어야 한다. 이때의 파일 끝 뒤에 적힌 것만 읽는다.
@@ -275,6 +288,24 @@ class Follower {
     Session = session; Text = text; Sent = sent;
     foreach (var path in Files()) { var info = new FileInfo(path); if (info.LastWriteTimeUtc < sent) read[path] = info.Length; }
   }
+  // 이미 하던 일에 붙는다. 기록에 적힌 마지막 말부터 읽는다. 한 말이 없으면 null.
+  public static Follower Join(string session, string path) {
+    bool anew;
+    var read = new Dictionary<string, long>();
+    var lines = Added(read, path, out anew);
+    for (var i = lines.Length - 1; i >= 0; i--) {
+      if (!lines[i].Contains("\"role\":\"user\"")) continue; // 긴 기록을 다 해석하지 않게
+      var said = Core.Parse(lines[i]) as Json;
+      if (said == null || !IsUser(said)) continue;
+      var text = Regex.Replace(TextOf((Json)said["message"]), @"\s+", " ").Trim();
+      var follower = new Follower(session, text.Length > 300 ? text.Substring(0, 300) : text, Time(said), path, read[path]);
+      foreach (var line in lines.Skip(i + 1)) { var entry = Core.Parse(line) as Json; if (entry != null) follower.Take(entry); }
+      if (follower.Working) follower.Answer = null; // 답한 뒤 다시 일하는 중이면 앞의 답은 새 소식이 아니다
+      return follower;
+    }
+    return null;
+  }
+  Follower(string session, string text, DateTime sent, string path, long from) { Session = session; Text = text; Sent = sent; file = path; read[path] = from; }
   public static DateTime Time(Json entry) {
     DateTime time;
     return DateTime.TryParse(Get(entry, "timestamp"), CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal, out time) ? time : DateTime.UtcNow;
@@ -480,12 +511,37 @@ class Hands {
 // 효과음. 실행 파일 안에 든 sounds/*.wav를 낸다.
 static class Sound {
   public static bool Hush; // 녹음하는 동안에는 마이크에 섞이지 않게 내지 않는다
-  static readonly Dictionary<string, System.Media.SoundPlayer> all = new[] { "start", "sent", "done", "ask" }.ToDictionary(n => n, n => {
-    var player = new System.Media.SoundPlayer(typeof(Sound).Assembly.GetManifestResourceStream(n + ".wav"));
-    player.Load();
-    return player;
+  static readonly Dictionary<string, byte[]> all = new[] { "start", "sent", "done", "ask" }.ToDictionary(n => n, n => {
+    using (var file = typeof(Sound).Assembly.GetManifestResourceStream(n + ".wav")) return new BinaryReader(file).ReadBytes((int)file.Length);
   });
-  public static void Play(string name) { if (!Hush && Settings.Get("sound") != "off") all[name].Play(); }
+  public static void Play(string name) { if (!Hush && Settings.Get("sound") != "off") Task.Run(() => Out(all[name])); }
+
+  [StructLayout(LayoutKind.Sequential)] struct Block { public IntPtr Data; public int Length, Recorded; public IntPtr User; public int Flags, Loops; public IntPtr Next, Reserved; }
+  [DllImport("winmm.dll")] static extern int waveOutOpen(out IntPtr output, int device, byte[] format, IntPtr callback, IntPtr instance, int flags);
+  [DllImport("winmm.dll")] static extern int waveOutPrepareHeader(IntPtr output, IntPtr block, int size);
+  [DllImport("winmm.dll")] static extern int waveOutUnprepareHeader(IntPtr output, IntPtr block, int size);
+  [DllImport("winmm.dll")] static extern int waveOutWrite(IntPtr output, IntPtr block, int size);
+  [DllImport("winmm.dll")] static extern int waveOutReset(IntPtr output);
+  [DllImport("winmm.dll")] static extern int waveOutClose(IntPtr output);
+  // SoundPlayer는 기본 장치로만 낸다. sounds/*.wav는 모두 머리말이 44바이트인 PCM이다.
+  static void Out(byte[] wav) {
+    const int Head = 44;
+    var format = new byte[18];
+    Array.Copy(wav, 20, format, 0, 16);
+    IntPtr output;
+    if (waveOutOpen(out output, Audio.Index(false), format, IntPtr.Zero, IntPtr.Zero, 0) != 0) return;
+    int size = Marshal.SizeOf(typeof(Block)), length = wav.Length - Head;
+    var block = Marshal.AllocHGlobal(size + length);
+    Marshal.Copy(wav, Head, block + size, length);
+    Marshal.StructureToPtr(new Block { Data = block + size, Length = length }, block, false);
+    waveOutPrepareHeader(output, block, size);
+    if (waveOutWrite(output, block, size) == 0)
+      for (var i = 0; i < 100 && (((Block)Marshal.PtrToStructure(block, typeof(Block))).Flags & 1) == 0; i++) Thread.Sleep(30); // 1: 다 냈다. 장치가 빠져도 3초 뒤에는 그만둔다.
+    waveOutReset(output);
+    waveOutUnprepareHeader(output, block, size);
+    waveOutClose(output);
+    Marshal.FreeHGlobal(block);
+  }
 }
 
 enum Look { Listen, Wait, Work, Done, Error }
@@ -520,10 +576,11 @@ class Card {
   string[] steps;
   bool polling;
 
-  public Card(Look look, string session, string state, string detail, int life) {
+  // aside: 보던 카드를 그대로 두고 옆에 붙는다
+  public Card(Look look, string session, string state, string detail, int life, bool aside = false) {
     Session = session;
     Look = look; State = state; Detail = detail; this.life = life;
-    Board.One.Add(this);
+    Board.One.Add(this, aside);
   }
   // 사용자가 이미 닫은 카드에는 아무 일도 하지 않는다.
   public void Set(Look look, string state, string detail, int life) {
@@ -619,6 +676,7 @@ class App : Form {
       () => BeginInvoke((Action)Down),
       held => BeginInvoke((Action)(() => Up(held))),
       () => BeginInvoke((Action)Cancel),
+      step => BeginInvoke((Action)(() => Aim(step))),
       () => BeginInvoke((Action)(() => { if (Board.One.Reading != null) Board.One.NextAnswer(); })));
     prompt.Answered += Reply;
     slider.Entered += text => {
@@ -655,12 +713,14 @@ class App : Form {
     IDevice device;
     object found;
     var id = typeof(IMeter).GUID;
-    return ((IDevices)new Devices()).GetDefaultAudioEndpoint(1, 0, out device) == 0 && device.Activate(ref id, 1, IntPtr.Zero, out found) == 0 ? (IMeter)found : null;
+    var devices = (IDevices)new Devices();
+    return (Audio.Index(true) < 0 ? devices.GetDefaultAudioEndpoint(1, 0, out device) : devices.GetDevice(Settings.Get("mic"), out device)) == 0 && device.Activate(ref id, 1, IntPtr.Zero, out found) == 0 ? (IMeter)found : null;
   }
   [ComImport, Guid("BCDE0395-E52F-467C-8E3D-C4579291692E")] class Devices { }
   [ComImport, Guid("A95664D2-9614-4F35-A746-DE8DB63617E6"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)] interface IDevices {
     [PreserveSig] int EnumAudioEndpoints(int flow, int states, out IntPtr all);
     [PreserveSig] int GetDefaultAudioEndpoint(int flow, int role, out IDevice device);
+    [PreserveSig] int GetDevice([MarshalAs(UnmanagedType.LPWStr)] string id, out IDevice device);
   }
   [ComImport, Guid("D666063F-1587-4E43-81F1-B948E807363F"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)] interface IDevice {
     [PreserveSig] int Activate(ref Guid id, int context, IntPtr options, [MarshalAs(UnmanagedType.IUnknown)] out object found);
@@ -675,6 +735,8 @@ class App : Form {
     try {
       mciSendString("close voicekey", null, 0, IntPtr.Zero);
       Mci("open new type waveaudio alias voicekey");
+      var mic = Audio.Index(true);
+      if (mic >= 0) Mci("set voicekey input " + mic);
       Mci("set voicekey time format ms bitspersample 16 channels 1 samplespersec 16000 bytespersec 32000 alignment 2");
       Mci("record voicekey");
       recording = true;
@@ -692,8 +754,18 @@ class App : Form {
     if (prompt.IsVisible) { Board.One.Topmost = false; Board.One.Topmost = true; } // 질문 창 위로 올린다
     var mine = card = new Card(Look.Listen, target == null ? Slider.NewName : target[1], "듣는 중", "키를 떼면 보내기  ·  Esc 취소", 0) { Target = target };
     mine.Closed += delegate { if (recording && card == mine) Discard(); }; // × 로 닫아도 취소
+    Preload(); // ← → 로 고를 목록
     Sound.Play("start");
     Sound.Hush = true;
+  }
+  // 말하는 동안 받을 에이전트를 옆으로 바꾼다
+  void Aim(int step) {
+    if (!recording || card == null) return;
+    var next = slider.Beside(card.Target, step);
+    Core.Choose(next);
+    card.Target = next == null ? null : new[] { next.Id.ToString(), next.Session };
+    card.Session = next == null ? Slider.NewName : next.Session;
+    Board.One.Changed(card);
   }
   void Discard() { recording = Sound.Hush = false; limit.Stop(); hold.Stop(); mciSendString("close voicekey", null, 0, IntPtr.Zero); }
   void Cancel() {
@@ -848,7 +920,7 @@ class KeyHook {
   public bool Held { get { return held; } }
   public void Release() { held = false; }
 
-  public KeyHook(Action down, Action<long> up, Action cancel, Action close) {
+  public KeyHook(Action down, Action<long> up, Action cancel, Action<int> side, Action close) {
     var since = new Stopwatch();
     proc = (int code, IntPtr message, ref Key key) => {
       if (code < 0) return CallNextHookEx(IntPtr.Zero, code, message, ref key);
@@ -867,6 +939,7 @@ class KeyHook {
         return (IntPtr)1;
       }
       if (key.Code == Escape && pressed && (held || Waiting)) { cancel(); return (IntPtr)1; }
+      if (held && (key.Code == 0x25 || key.Code == 0x27)) { if (pressed) side(key.Code == 0x27 ? 1 : -1); return (IntPtr)1; }
       if (key.Code == 0x0D && (key.Flags & 0x10) == 0) {
         if (eating) { eating = pressed; return (IntPtr)1; }
         if (pressed && Volatile.Read(ref answer) != null && Idle && Pressed() == 0 && !Own()) { eating = true; close(); return (IntPtr)1; }
