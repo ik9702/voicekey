@@ -32,7 +32,19 @@ static class Core {
     var parts = File.Exists(TargetFile) ? File.ReadAllText(TargetFile).Trim().Split('\t') : new string[0];
     return parts.Length == 2 ? parts : null;
   }
-  static string[] opened; // "새 세션"으로 방금 연 에이전트. 사용자가 다시 고르면 비운다.
+  // 세션마다 맨 끝에 있는 "새 에이전트" 칸. 블록 ID가 0이고 이름은 세션 이름 뒤에 이것을 붙인다.
+  const string Another = " · 새 에이전트";
+  public static bool Opens(string[] target) { return target == null || target[0] == "0"; }
+  // 고르는 창에 나오는 순서. null은 새 세션.
+  public static List<Agent> Choices(List<Agent> agents) {
+    var all = new List<Agent> { null };
+    foreach (var session in agents.GroupBy(a => a.Group)) {
+      all.AddRange(session);
+      if (!Settings.Direct) all.Add(new Agent { Group = session.Key, Session = session.Key + Another, Title = session.Key + " 세션에 새 에이전트를 엽니다" });
+    }
+    return all;
+  }
+  static string[] opened; // 새로 여는 칸으로 방금 연 에이전트. 사용자가 다시 고르면 비운다.
   static Task ready; // opened가 말을 받을 수 있게 되면 끝난다
   static readonly SemaphoreSlim opening = new SemaphoreSlim(1);
   public static void Choose(Agent agent) {
@@ -104,7 +116,10 @@ static class Core {
   }
   static readonly System.Collections.Concurrent.ConcurrentDictionary<string, string> groups = new System.Collections.Concurrent.ConcurrentDictionary<string, string>();
   // 이 이름의 에이전트가 있는 세션. 아직 모르면 이름 그대로.
-  public static string Group(string name) { string group; return groups.TryGetValue(name, out group) ? group : name; }
+  public static string Group(string name) {
+    string group;
+    return name.EndsWith(Another) ? name.Substring(0, name.Length - Another.Length) : groups.TryGetValue(name, out group) ? group : name;
+  }
   static string FindAgent(uint root, ILookup<uint, KeyValuePair<uint, string>> children) {
     var seen = new HashSet<uint> { root };
     var queue = new Queue<uint>(seen);
@@ -124,7 +139,9 @@ static class Core {
     var own = tab["name"] as string;
     return own != null && own.StartsWith(name + " ") ? own : name;
   }
-  static async Task<Follower> SendNew(string text) {
+  // target이 null이면 Home 세션의 정해 둔 폴더에, 아니면 그 세션에 그 세션이 쓰는 폴더로 연다.
+  static async Task<Follower> SendNew(string[] target, string text) {
+    var Home = target == null ? Core.Home : Group(target[1]);
     var home = List(Parse(await Tern("ls --json")), "sessions").FirstOrDefault(s => (string)s["name"] == Home);
     var names = home == null ? new List<string>() : List(home, "tabs").SelectMany(t => List(t, "blocks").Select(b => Label(home, t))).ToList();
     var number = Math.Max(2, names.Count(n => n == Home) + 1); // 앞 번호는 원래 있던 에이전트들의 것이다
@@ -133,11 +150,13 @@ static class Core {
     text = text.TrimStart('-', '@', ' '); // omp가 옵션이나 파일로 읽지 않게
     var follower = await Task.Run(() => new Follower(Home + " " + number, text));
     // 말에 든 $()나 ;가 명령으로 실행되지 않게 감싸는 일은 Tern이 한다.
-    var folder = Settings.Folder.TrimEnd('\\');
+    var used = target == null || home == null ? null : List(home, "tabs").SelectMany(t => List(t, "blocks")).Select(b => b["cwd"] as string).FirstOrDefault(Directory.Exists);
+    var folder = (used ?? Settings.Folder).TrimEnd('\\');
     if (folder.EndsWith(":")) folder += "\\."; // "C:\"의 끝 \는 뒤 따옴표를 삼킨다
     var made = (Json)Parse(await Tern("new " + (home == null ? "session" : "tab") + " \"" + Home + "\" --json --cwd \"" + folder + "\" -- omp --append-system-prompt \"" + Narrate + "\" \"" + text + "\""));
     await Tern("rename " + made["block"] + " \"" + follower.Session + "\"");
-    if (Target() == null) { // 여는 사이에 사용자가 다른 세션을 골랐으면 그대로 둔다
+    var now = Target();
+    if (target == null ? now == null : now != null && now.SequenceEqual(target)) { // 여는 사이에 사용자가 다른 세션을 골랐으면 그대로 둔다
       Choose(new Agent { Id = Convert.ToInt64(made["block"]), Session = follower.Session });
       opened = Target();
       ready = Started(follower);
@@ -153,12 +172,12 @@ static class Core {
   public static async Task<Follower> Send(string[] target, string text) {
     text = Regex.Replace(text, @"\s+", " ").Replace('"', '\'').TrimEnd('\\');
     if (Settings.Direct) return await Local.Send(target, text);
-    if (target == null) {
+    if (Opens(target)) {
       // 앞서 한 말이 새 에이전트를 여는 동안 이어서 말했으면 그 에이전트로 보낸다.
       await opening.WaitAsync();
       try {
+        if (opened == null) return await SendNew(target, text);
         target = opened;
-        if (target == null) return await SendNew(text);
       } finally { opening.Release(); }
     }
     if (opened != null && opened[0] == target[0]) await ready;
@@ -820,7 +839,7 @@ class App : Form {
     try { await List(); }
     catch (Exception error) { slider.Shut(); Fail(null, error, null); }
   }
-  async Task List() { slider.Fill(new Agent[] { null }.Concat(await Core.Agents()).ToList()); }
+  async Task List() { slider.Fill(Core.Choices(await Core.Agents())); }
   // 켜자마자 읽어 두면 처음 열 때부터 고를 수 있다. Tern이 아직 꺼져 있으면 열 때 다시 읽는다.
   async void Preload() { try { await List(); } catch (Exception) { } }
 
@@ -876,6 +895,7 @@ class App : Form {
     try {
       mine.Set(Look.Work, "보내는 중…", text, 0);
       var follower = await Core.Send(mine.Target, text);
+      if (Core.Opens(mine.Target)) mine.Target = null; // 이어서 하는 말은 방금 연 에이전트가 이름으로 받는다
       Sound.Play("sent");
       if (follower != null) mine.Follow(follower);
       else mine.Set(Look.Done, "보냈습니다", text, 3500);

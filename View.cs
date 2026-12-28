@@ -451,7 +451,7 @@ class Board : Float {
     bool more;
     return card.Stale && !(card == selected && card.Follower.Answer != null && (card.Full || Brief(card.Follower.Answer, out more) == null));
   }
-  static string[] Pane(Card card) { return card.Session == Slider.NewName ? null : card.Target ?? new[] { "", card.Session }; }
+  static string[] Pane(Card card) { return card.Session == Slider.NewName || card.Target != null && Core.Opens(card.Target) ? null : card.Target ?? new[] { "", card.Session }; }
   // 일하는 동안에는 이름 오른쪽에서 고리가 1초에 한 바퀴 돌고, 답을 기다리는 동안에는 흐린 고리만 남는다.
   Border Ringed(Card card) {
     var band = Hold(Band(card.Session), Pane(card));
@@ -800,11 +800,16 @@ class Slider : Float {
     box.Focus();
   }
   public void Shut() { Return(); }
-  // 목록에서 그 옆의 에이전트. null은 새 세션.
+  // 목록에서 그 옆의 에이전트. null은 새 세션. 세션마다 있는 "새 에이전트" 칸은 건너뛴다.
   public Agent Beside(string[] target, int step) {
-    var index = target == null ? 0 : items.FindIndex(a => a != null && a.Id.ToString() == target[0]);
-    if (index < 0) index = Math.Max(0, items.FindIndex(a => a != null && a.Session == target[1]));
-    return items[(index + step + items.Count) % items.Count];
+    var index = Math.Max(0, Find(target));
+    do index = (index + step + items.Count) % items.Count; while (items[index] != null && items[index].Id == 0);
+    return items[index];
+  }
+  int Find(string[] target) {
+    if (target == null) return 0;
+    var index = Core.Opens(target) ? -1 : items.FindIndex(a => a != null && a.Id.ToString() == target[0]);
+    return index < 0 ? items.FindIndex(a => a != null && a.Session == target[1]) : index;
   }
   public void Draft(string text) {
     box.Text = (box.Text + " " + text).Trim();
@@ -812,9 +817,7 @@ class Slider : Float {
   }
   public void Fill(List<Agent> next) {
     items = next;
-    var now = Target;
-    at = now == null ? 0 : items.FindIndex(a => a != null && a.Id.ToString() == now[0]);
-    if (at < 0) at = items.FindIndex(a => a != null && a.Session == now[1]);
+    at = Find(Target);
     Draw();
   }
   void Draw() {
@@ -823,8 +826,10 @@ class Slider : Float {
       var stack = new StackPanel();
       foreach (var i in column) {
         var name = items[i] == null ? NewName : items[i].Session;
-        var tab = Hold(Band(name, i != at), items[i] == null ? null : new[] { items[i].Id.ToString(), name });
-        if (i != at && items[i] == null) ((TextBlock)tab.Child).Foreground = Fore;
+        var opens = items[i] == null || items[i].Id == 0;
+        var tab = Hold(Band(name, i != at), opens ? null : new[] { items[i].Id.ToString(), name });
+        if (i != at && opens) ((TextBlock)tab.Child).Foreground = Fore;
+        if (items[i] != null && opens) ((TextBlock)tab.Child).Text = "+ 새 에이전트";
         tab.Cursor = Cursors.Hand;
         tab.MouseLeftButtonUp += delegate { Pick(i); };
         stack.Children.Add(tab);

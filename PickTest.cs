@@ -44,6 +44,17 @@ static class Pick {
     slider.Draft("쓰는 중");
     press(Key.Down, "alpha 2"); press(Key.Right, "alpha 2"); press(Key.Tab, "alpha 3");
 
+    // 세션마다 맨 끝에 "새 에이전트" 칸
+    slider = new Slider();
+    Core.Choose(null);
+    slider.Fill(Core.Choices(agents));
+    press(Key.Right, "alpha"); press(Key.Up, "alpha · 새 에이전트"); press(Key.Up, "alpha 3"); press(Key.Down, "alpha · 새 에이전트"); press(Key.Down, "alpha");
+    press(Key.Left, "새 세션"); press(Key.Left, "beta"); press(Key.Up, "beta · 새 에이전트");
+    slider.Fill(Core.Choices(agents));
+    press(Key.Up, "beta 2"); press(Key.Down, "beta · 새 에이전트");
+    Check(hue("beta · 새 에이전트") == hue("beta"), "new agent slot has the session's colour");
+    Check(slider.Beside(new[] { "3", "alpha 3" }, 1).Id == 4 && slider.Beside(Core.Target(), 1) == null && slider.Beside(Core.Target(), -1).Id == 7, "talking: arrows skip the slots");
+
     var all = (FrameworkElement)slider.Content;
     slider.Content = null;
     all.Margin = new Thickness(20);
