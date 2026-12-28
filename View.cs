@@ -262,8 +262,16 @@ class Board : Float {
   // 말을 보내서 화면에 떠 있는 세션인가
   public bool Active(string session) { return cards.Any(c => c.Follower != null && c.Session == session); }
 
+  // 새로 뜨거나 키를 누를 때마다 마우스가 있는 모니터로 온다
+  public void Come() {
+    double left = Left, top = Top;
+    Fit();
+    if (!IsVisible || left == Left && top == Top) return;
+    Shift(moved);
+    Render();
+  }
   public void Add(Card card) {
-    if (cards.Count == 0) Fit();
+    Come();
     cards.Add(card);
     if (selected == null || selected.Follower != null) back = selected;
     Select(card);
@@ -285,6 +293,7 @@ class Board : Float {
   }
   // 답을 읽거나 말하는 중이면 끼어들지 않고 표시만 한다.
   public void Arrived(Card card) {
+    Come();
     if (card == selected) return;
     if (selected == null || selected.Follower != null && !selected.Answered) Select(card);
     else { card.Unread = true; Render(); }
@@ -292,6 +301,7 @@ class Board : Float {
   Card Next(Card but) { return cards.FirstOrDefault(c => c != but && c.Unread) ?? cards.FirstOrDefault(c => c != but && c.Answered); }
   // 보던 답을 닫고 다음 답을 연다. 접힌 답이면 먼저 펼친다. 답이 하나도 없으면 false.
   public bool NextAnswer() {
+    Come();
     if (selected != null && selected.Answered && Folded(selected)) { selected.Since = DateTime.UtcNow; Render(); return true; } // 접혀서 못 봤을 수 있으니 먼저 펼친다
     var closing = selected != null && selected.Answered ? selected : null;
     var next = Next(closing);
@@ -366,6 +376,7 @@ class Board : Float {
   }
 
   void Render() {
+    KeyHook.Reading(Reading == null ? null : selected);
     live.Clear();
     stack.Children.Clear();
     if (cards.Count == 0) { timer.Stop(); article = null; articleOf = null; Hide(); return; }
@@ -505,7 +516,7 @@ class Board : Float {
     return all;
   }
 
-  string Hint(Card card) { return "키를 짧게 누르면 이어 쓰기  ·  한 번 더 누르면 " + (Next(card) == null ? "닫기" : "다음 답변"); }
+  string Hint(Card card) { return "키를 짧게 누르면 이어 쓰기  ·  Enter " + (Next(card) == null ? "닫기" : "다음 답변"); }
   // 답변. 결론이 먼저 크게, 내가 한 말은 끝에 조용히.
   UIElement Article(Card card) {
     var all = new StackPanel { Margin = new Thickness(0, 0, 0, 14), Width = Wide + 20, HorizontalAlignment = HorizontalAlignment.Left };
@@ -615,6 +626,7 @@ class Board : Float {
 class Slider : Float {
   public const string NewName = "새 세션";
   public event Action<string> Entered;
+  public event Action Skipped; // 아무것도 안 쓰고 Enter
   readonly StackPanel all = new StackPanel { VerticalAlignment = VerticalAlignment.Top, HorizontalAlignment = HorizontalAlignment.Left };
   readonly WrapPanel tabs = new WrapPanel();
   readonly TextBlock about = Text("", 15, Signal);
@@ -654,6 +666,7 @@ class Slider : Float {
   }
   public void Open(string[] to) {
     reply = to;
+    Board.One.Come();
     Fit();
     Below();
     Fill(items);
@@ -728,8 +741,9 @@ class Slider : Float {
     else if (key == Key.Enter) {
       var text = box.Text.Trim();
       box.Clear();
+      if (text == "") { Skipped(); return true; }
       Shut();
-      if (text != "") Entered(text);
+      Entered(text);
     }
     else return false;
     return true;

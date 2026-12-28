@@ -618,12 +618,14 @@ class App : Form {
     hook = new KeyHook(
       () => BeginInvoke((Action)Down),
       held => BeginInvoke((Action)(() => Up(held))),
-      () => BeginInvoke((Action)Cancel));
+      () => BeginInvoke((Action)Cancel),
+      () => BeginInvoke((Action)(() => { if (Board.One.Reading != null) Board.One.NextAnswer(); })));
     prompt.Answered += Reply;
     slider.Entered += text => {
       var target = slider.Target;
       Deliver(new Card(Look.Work, target == null ? Slider.NewName : target[1], "", "", 0) { Target = target }, text);
     };
+    slider.Skipped += Dismiss;
     Board.One.Taken += text => { if (!slider.IsVisible) Choose(); slider.Draft(text); };
     Board.Restore();
     if (Settings.First) setup.Open();
@@ -705,12 +707,14 @@ class App : Form {
     if (card != null) card.Close();
     if (prompt.IsVisible) { prompt.Put(); Choose(); }
     else if (prompt.Waiting && !slider.IsVisible) prompt.Open();
-    else if (slider.IsVisible) {
-      slider.Shut();
-      var reading = Board.One.Reading;
-      if (from != null && reading != null && reading[1] == from[1]) Board.One.NextAnswer(); // 쓰는 사이에 새로 온 답은 닫지 않는다
-    }
+    else if (slider.IsVisible) Dismiss();
     else if (Board.One.Reading != null || !Board.One.NextAnswer()) Choose();
+  }
+  // 입력창과 함께 그 답변도 닫는다
+  void Dismiss() {
+    slider.Shut();
+    var reading = Board.One.Reading;
+    if (from != null && reading != null && reading[1] == from[1]) Board.One.NextAnswer(); // 쓰는 사이에 새로 온 답은 닫지 않는다
   }
   string[] from; // 입력창을 열 때 떠 있던 답변의 에이전트
   // 세션을 읽는 데 1초쯤 걸려서 지난번 목록을 먼저 보여 준다.
@@ -817,6 +821,20 @@ class KeyHook {
   // 사람이 아니라 프로그램이 마우스나 키보드를 움직인 마지막 때. Windows가 그런 입력에 표식을 붙인다.
   public static DateTime Injected { get { return new DateTime(Interlocked.Read(ref injected), DateTimeKind.Utc); } }
   static void Mark() { Interlocked.Exchange(ref injected, DateTime.UtcNow.Ticks); }
+  // Enter로 답변 닫기. 다른 프로그램에서 쓰던 글의 Enter를 빼앗지 않게, 답변이 뜬 뒤로 친 글자가 없고 그 전에도 3초는 쉬었을 때만 받는다.
+  static object answer; // 지금 펼쳐져 있는 답변
+  static long opened, typed;
+  bool eating; // 받은 Enter를 뗄 때까지 반복 신호도 삼킨다
+  public static void Reading(object now) {
+    if (now == answer) return;
+    Interlocked.Exchange(ref opened, DateTime.UtcNow.Ticks);
+    Volatile.Write(ref answer, now);
+  }
+  static bool Idle { get { var last = Interlocked.Read(ref typed); return last < Interlocked.Read(ref opened) && DateTime.UtcNow.Ticks - last > 3 * TimeSpan.TicksPerSecond; } }
+  [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] static extern int GetWindowThreadProcessId(IntPtr window, out int process);
+  static readonly int self = Process.GetCurrentProcess().Id;
+  static bool Own() { int process; GetWindowThreadProcessId(GetForegroundWindow(), out process); return process == self; } // 입력창과 질문 창은 Enter를 직접 받는다
   delegate IntPtr Proc(int code, IntPtr message, ref Key key);
   [StructLayout(LayoutKind.Sequential)] struct Key { public int Code, Scan, Flags, Time; public IntPtr Extra; }
   [DllImport("user32.dll", SetLastError = true)] static extern IntPtr SetWindowsHookEx(int id, Proc proc, IntPtr module, int thread);
@@ -830,7 +848,7 @@ class KeyHook {
   public bool Held { get { return held; } }
   public void Release() { held = false; }
 
-  public KeyHook(Action down, Action<long> up, Action cancel) {
+  public KeyHook(Action down, Action<long> up, Action cancel, Action close) {
     var since = new Stopwatch();
     proc = (int code, IntPtr message, ref Key key) => {
       if (code < 0) return CallNextHookEx(IntPtr.Zero, code, message, ref key);
@@ -849,6 +867,11 @@ class KeyHook {
         return (IntPtr)1;
       }
       if (key.Code == Escape && pressed && (held || Waiting)) { cancel(); return (IntPtr)1; }
+      if (key.Code == 0x0D && (key.Flags & 0x10) == 0) {
+        if (eating) { eating = pressed; return (IntPtr)1; }
+        if (pressed && Volatile.Read(ref answer) != null && Idle && Pressed() == 0 && !Own()) { eating = true; close(); return (IntPtr)1; }
+      }
+      if (pressed && key.Code != Mask && Shortcut.Modifier(key.Code) == 0) Interlocked.Exchange(ref typed, DateTime.UtcNow.Ticks);
       return CallNextHookEx(IntPtr.Zero, code, message, ref key);
     };
     // 마우스 신호는 x, y, 단추, 표식 순서라서 넷째 칸이 표식이다.
