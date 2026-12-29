@@ -126,21 +126,35 @@ class Float : Window {
     var handle = new WindowInteropHelper(this).Handle;
     SetWindowLong(handle, -20, GetWindowLong(handle, -20) | 0x80 | (active ? 0 : 0x08000000)); // TOOLWINDOW, NOACTIVATE
   }
-  // 마우스가 있는 화면으로 옮긴다.
-  protected void Fit(bool whole = false) {
+  // 마우스가 있는 화면
+  static Rect Space(bool whole) {
     var screen = Forms.Screen.FromPoint(Forms.Cursor.Position);
     var area = whole ? screen.Bounds : screen.WorkingArea;
     var scale = SystemParameters.PrimaryScreenWidth / Forms.Screen.PrimaryScreen.Bounds.Width;
-    Left = area.Left * scale; Top = area.Top * scale; Width = area.Width * scale; Height = area.Height * scale;
+    return new Rect(area.Left * scale, area.Top * scale, area.Width * scale, area.Height * scale);
+  }
+  // 마우스가 있는 화면으로 옮긴다.
+  protected void Fit(bool whole = false) {
+    var to = Space(whole);
+    Left = to.Left; Top = to.Top; Width = to.Width; Height = to.Height;
   }
   // 떠 있는 동안 마우스가 다른 화면으로 가면 따라간다. 끌거나 글을 고르는 중에는 기다린다.
+  // 창의 자리와 크기는 하나씩 바뀌고 그림은 그보다 늦게 따라와서, 보이는 채로 옮기면 엉뚱한 자리에 잠깐 보인다. 그래서 흐려져 사라진 뒤에 옮긴다.
   protected void Chase(bool whole, Action moved) {
+    var moving = false;
     var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(200) };
-    timer.Tick += delegate {
-      if (Mouse.Captured != null) return;
-      double left = Left, top = Top;
+    timer.Tick += async delegate {
+      if (moving || Mouse.Captured != null) return;
+      var to = Space(whole);
+      if (Math.Abs(to.Left - Left) + Math.Abs(to.Top - Top) + Math.Abs(to.Width - Width) + Math.Abs(to.Height - Height) < 1) return;
+      moving = true;
+      var view = (UIElement)Content;
+      Glide(view, OpacityProperty, view.Opacity, 0, Quick);
+      await Task.Delay(Quick + 60); // 사라진 그림이 화면에 나갈 때까지
       Fit(whole);
-      if (left != Left || top != Top) moved();
+      moved();
+      Glide(view, OpacityProperty, 0, 1, Smooth);
+      moving = false;
     };
     IsVisibleChanged += delegate { timer.IsEnabled = IsVisible; };
   }
@@ -454,7 +468,6 @@ class Board : Float {
     Chase(false, () => {
       if (peek != null) { peek = null; Render(); UpdateLayout(); }
       Shift(moved, false); Render();
-      Glide(all, OpacityProperty, 0, 1, Smooth);
     });
     column.SizeChanged += delegate { if (Resized != null) Resized(); };
   }
