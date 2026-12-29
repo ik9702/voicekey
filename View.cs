@@ -915,7 +915,7 @@ class Board : Float {
     all.MouseLeftButtonUp += delegate { card.Close(); };
     if (card.Session != "") all.Children.Add(Hold(Band(card.Session), Pane(card)));
     if (card.Look == Look.Listen) {
-      all.Children.Add(Strip(Ink, 17, 12, Row(Wave(), Gap(Clock(card, 22, Fore), 24))));
+      all.Children.Add(Strip(Ink, 17, 12, Row(Wave(card.Wave), Gap(Clock(card, 22, Fore), 24))));
       var heard = Lines("", 18, Dim, 5);
       var box = Gap(Strip(Ink, 17, 8, new Border { MaxHeight = heard.MaxHeight, Child = heard }), 0, 3);
       heard.MaxHeight = double.PositiveInfinity; heard.TextTrimming = TextTrimming.None; heard.VerticalAlignment = VerticalAlignment.Bottom; // 길면 끝부분이 보이게
@@ -944,12 +944,13 @@ class Board : Float {
     return all;
   }
   // 마이크 소리 크기. 오른쪽이 지금이다.
-  UIElement Wave() {
+  UIElement Wave(double[] loud) {
     var row = new StackPanel { Orientation = Orientation.Horizontal, Height = 38 };
-    for (var i = 0; i < 28; i++) row.Children.Add(new Border { Width = 3.5, Height = 4, CornerRadius = new CornerRadius(1.75), Background = Fore, Margin = new Thickness(0, 0, 4.5, 0), VerticalAlignment = VerticalAlignment.Center });
+    for (var i = 0; i < loud.Length; i++) row.Children.Add(new Border { Width = 3.5, Height = 4 + 34 * loud[i], CornerRadius = new CornerRadius(1.75), Background = Fore, Margin = new Thickness(0, 0, 4.5, 0), VerticalAlignment = VerticalAlignment.Center });
     live.Add(() => {
-      for (var i = 0; i < 27; i++) ((Border)row.Children[i]).Height = ((Border)row.Children[i + 1]).Height;
-      ((Border)row.Children[27]).Height = 4 + 34 * App.Loudness();
+      Array.Copy(loud, 1, loud, 0, loud.Length - 1);
+      loud[loud.Length - 1] = App.Loudness();
+      for (var i = 0; i < loud.Length; i++) ((Border)row.Children[i]).Height = 4 + 34 * loud[i];
     });
     return row;
   }

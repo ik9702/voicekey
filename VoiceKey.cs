@@ -515,11 +515,14 @@ static class Offer {
 // 지금 마우스나 키보드를 쓰는 에이전트를 작업 기록에서 찾는다. 입력 신호에는 만든 프로그램이 적혀 있지 않아서, 그것만으로는 원격 제어나 마우스 유틸리티와 구분할 수 없다.
 class Hands {
   const int Tail = 2 << 20; // 처음 보는 기록은 끝의 이만큼만 읽는다
-  public static readonly Regex Uses = new Regex(@"\bcomputer\s*\.|\btakeover\b|SendInput|mouse_event|keybd_event|SetCursorPos|pyautogui|pynput|SendKeys");
+  // 이름만 적은 것(검색, 설정, 설명)은 치지 않고 부르는 모양만 친다.
+  const string Own = @"\bcomputer(\s*\.\s*\w+)+\s*\(";
+  public static readonly Regex Uses = new Regex(Own + @"|\b(takeover|SendInput|mouse_event|keybd_event|SetCursorPos|SendKeys)\s*\(|SendKeys\]?\s*(::|\.)|\b(import|from)\s+(pyautogui|pynput)|\b(pyautogui|pynput)\s*\.");
   static readonly Dictionary<string, long> read = new Dictionary<string, long>();
   static readonly Dictionary<string, Hands> all = new Dictionary<string, Hands>();
   readonly HashSet<string> open = new HashSet<string>(); // 아직 끝나지 않은 조작 명령
-  bool knows, working;
+  bool working;
+  DateTime known; // 마지막으로 computer를 직접 부른 때
   DateTime last; // 마지막 조작 명령이 시작하거나 끝난 때
   // 명령이 끝난 뒤에도 뒤에서 이어 움직일 수 있어서 5분은 그 에이전트로 본다. 20분 넘게 안 끝난 명령은 에이전트가 갑자기 꺼진 것이다.
   bool Active { get { return working && (DateTime.UtcNow - last).TotalMinutes < (open.Count > 0 ? 20 : 5); } }
@@ -565,11 +568,12 @@ class Hands {
     foreach (var call in parts.Where(p => Follower.Get(p, "type") == "toolCall" || Follower.Get(p, "type") == "tool_use")) {
       var name = Follower.Get(call, "name").ToLowerInvariant();
       var direct = name.StartsWith("mcp__computer") || (name == "eval" || name == "bash") && Uses.IsMatch(Core.Dump(call));
-      knows |= direct;
-      // 앞에서 만들어 둔 함수나 창 변수로 조작하면 코드에 표시가 나지 않는다.
-      if (!direct && !(knows && name == "eval")) continue;
+      var now = Follower.Time(entry);
+      if (direct && Regex.IsMatch(Core.Dump(call), Own)) known = now;
+      // 앞에서 만들어 둔 함수나 창 변수로 조작하면 코드에 표시가 나지 않는다. 그래서 10분 동안은 뒤따르는 코드도 조작으로 본다.
+      if (!direct && !(name == "eval" && (now - known).TotalMinutes < 10)) continue;
       open.Add(Follower.Get(call, "id"));
-      last = Follower.Time(entry);
+      last = now;
     }
   }
 }
@@ -667,7 +671,7 @@ static class Calm {
 // 마이크 녹음. 16kHz 16비트 모노이고, 녹음하는 동안에도 지금까지의 소리를 꺼낼 수 있다. 자리는 모두 바이트로 센다.
 class Recorder {
   public const int Second = 32000;
-  const int Size = Second / 4, Count = 728; // 0.25초짜리 조각을 3분 남짓 미리 다 걸어 둔다. 콜백도 스레드도 필요 없다. 더 잘게 나누면 거는 데 오래 걸린다.
+  const int Size = Second / 10, Count = 1820; // 0.1초짜리 조각을 3분 남짓 미리 다 걸어 둔다. 콜백이 필요 없다.
   static readonly int Head = Marshal.SizeOf(typeof(Sound.Block));
   static readonly byte[] Format = { 1, 0, 1, 0, 0x80, 0x3E, 0, 0, 0, 0x7D, 0, 0, 2, 0, 16, 0, 0, 0 };
   [DllImport("winmm.dll")] static extern int waveInOpen(out IntPtr input, int device, byte[] format, IntPtr callback, IntPtr instance, int flags);
@@ -682,6 +686,7 @@ class Recorder {
   readonly IntPtr input, memory; // memory: 조각의 머리말 전부, 그 뒤에 소리 전부
   readonly byte[] test; // 점검용: 마이크 소리 대신 시간에 맞춰 내줄 파일
   readonly Stopwatch clock = Stopwatch.StartNew();
+  readonly Task queued = Task.FromResult(0); // 다 거는 데 0.2초쯤 걸려서, 처음 2초치만 걸고 나머지는 녹음을 시작해 놓고 뒤에서 건다
   int full, length;
 
   public Recorder(string testWav) {
@@ -689,13 +694,19 @@ class Recorder {
     var code = waveInOpen(out input, Audio.Index(true), Format, IntPtr.Zero, IntPtr.Zero, 0);
     if (code != 0) throw Failed(code);
     memory = Marshal.AllocHGlobal(Count * (Head + Size));
-    for (var i = 0; i < Count; i++) {
-      Marshal.StructureToPtr(new Sound.Block { Data = memory + Count * Head + i * Size, Length = Size }, memory + i * Head, false);
-      if (code == 0) code = waveInPrepareHeader(input, memory + i * Head, Head);
-      if (code == 0) code = waveInAddBuffer(input, memory + i * Head, Head);
-      if (code == 0 && i == 3) code = waveInStart(input); // 나머지는 녹음을 시작해 놓고 건다
-    }
+    for (var i = 0; i < Count; i++) Marshal.StructureToPtr(new Sound.Block { Data = memory + Count * Head + i * Size, Length = Size }, memory + i * Head, false);
+    code = Queue(0, 20);
+    if (code == 0) code = waveInStart(input);
     if (code != 0) { Close(); throw Failed(code); }
+    queued = Task.Run(() => { Queue(20, Count); });
+  }
+  int Queue(int from, int to) {
+    var code = 0;
+    for (var i = from; i < to && code == 0; i++) {
+      code = waveInPrepareHeader(input, memory + i * Head, Head);
+      if (code == 0) code = waveInAddBuffer(input, memory + i * Head, Head);
+    }
+    return code;
   }
   static Exception Failed(int code) { return new Exception(code == 2 || code == 6 ? "마이크를 찾지 못했습니다. 연결돼 있는지 확인해 주세요" : "마이크 녹음 오류 (" + code + ")"); }
 
@@ -734,10 +745,12 @@ class Recorder {
   }
   // 멈추고 녹음한 것 전부를 준다.
   public byte[] Stop() {
+    queued.Wait();
     waveInStop(input); // 덜 찬 마지막 조각도 넘겨받는다
     return test ?? Wav(0, Length);
   }
   public void Close() {
+    queued.Wait();
     waveInReset(input);
     for (var i = 0; i < Count; i++) waveInUnprepareHeader(input, memory + i * Head, Head);
     if (waveInClose(input) == 0) Marshal.FreeHGlobal(memory); // 닫지 못했으면 아직 쓰는 중일 수 있어서 그대로 둔다
@@ -751,6 +764,7 @@ class Card {
   public const int WaitMs = 2000; // 보내기 전에 취소할 수 있는 시간
   public string Session, State, Detail;
   public string Preview = ""; // 말하는 동안 미리 받아쓴 글
+  public readonly double[] Wave = new double[28]; // 말하는 동안의 파형. 자막을 다시 그려도 이어지게 여기에 둔다
   public string[] Target; // 보낼 곳
   public Look Look;
   public Follower Follower;
@@ -949,10 +963,10 @@ class App : Form {
     card = null;
     joining = false;
     try {
+      hold.Start(); // 마이크를 여는 0.3초도 누르고 있는 시간이다
       recorder = new Recorder(testWav);
       recording = true;
       limit.Start();
-      hold.Start();
     } catch (Exception error) { Discard(); Fail(null, error, null); }
   }
   // 짧게 누른 것이 아님이 확실해지면 듣는 중임을 보여 준다.
@@ -973,16 +987,21 @@ class App : Form {
   }
   // 말하는 동안 지금까지의 소리를 되풀이해 받아써서 보여 준다. 실패하면 조용히 다음에 다시 한다.
   async void Preview(Card mine) {
-    const int Longest = 20 * Recorder.Second; // 한 번에 받아쓸 소리
+    const int Longest = 12 * Recorder.Second; // 한 번에 받아쓸 소리. 길수록 글이 늦게 뜬다
     var model = Settings.Get("preview");
     if (model == "") return;
     var stop = (previewing = new CancellationTokenSource()).Token;
     var before = ""; // 길어져서 글을 굳힌 앞부분
     var from = 0; // 아직 굳히지 않은 소리의 시작
+    var done = 0; // 지난번에 받아쓴 끝
+    var rest = 100L; // 받아쓰는 데 걸린 만큼은 쉬어서 서버를 붙잡아 두지 않는다
     for (var cut = false; ;) {
-      if (!cut) await Task.Delay(700);
+      if (!cut) await Task.Delay((int)rest);
       if (stop.IsCancellationRequested) return;
       var to = recorder.Length;
+      if (to == done) { rest = 30; continue; }
+      done = to;
+      var clock = Stopwatch.StartNew();
       cut = to - from > Longest;
       if (cut) to = recorder.Quiet(from + 5 * Recorder.Second, from + Longest - Recorder.Second);
       try {
@@ -990,7 +1009,8 @@ class App : Form {
         if (stop.IsCancellationRequested) return;
         text = (before + " " + text).Trim();
         if (cut) { before = text; from = to; } else mine.Preview = text; // 굳힌 뒤에는 나머지까지 받아써서 한꺼번에 보여 준다
-      } catch (Exception) { cut = false; }
+        rest = Math.Max(100, clock.ElapsedMilliseconds);
+      } catch (Exception) { cut = false; rest = 1000; }
     }
   }
   // 말하는 동안 받을 에이전트를 옆으로 바꾼다
@@ -1005,7 +1025,7 @@ class App : Form {
   void Discard() {
     recording = Sound.Hush = false; limit.Stop(); hold.Stop();
     if (previewing != null) previewing.Cancel();
-    if (recorder != null) recorder.Close();
+    if (recorder != null) Task.Run((Action)recorder.Close); // 닫는 데 0.3초쯤 걸린다
     recorder = null;
   }
   void Cancel() {
@@ -1017,6 +1037,7 @@ class App : Form {
     if (held >= TapMs) { if (recording) Finish(true); return; }
     Discard();
     if (card != null) card.Close();
+    if (waiting != null) { waiting.TrySetResult(true); return; } // 보내기 직전인 말을 취소한다
     if (prompt.IsVisible) { prompt.Put(); Choose(); }
     else if (prompt.Waiting && !slider.IsVisible) prompt.Open();
     else if (slider.IsVisible) Dismiss();
@@ -1063,7 +1084,7 @@ class App : Form {
       if (!send) throw new Exception("3분이 넘어 보내지 않았습니다");
       if (mine.Gone) return;
       if (prompt.Writing && mine.Target != null && mine.Target[0] == prompt.Target[0]) { mine.Close(); prompt.Draft(text); return; }
-      mine.Set(Look.Wait, text, "Esc 취소", 0);
+      mine.Set(Look.Wait, text, "키를 짧게 누르거나 Esc로 취소", 0);
       var stop = waiting = new TaskCompletionSource<bool>();
       hook.Waiting = true;
       var cancelled = await Task.WhenAny(stop.Task, Task.Delay(Card.WaitMs)) == stop.Task;
