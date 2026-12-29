@@ -270,11 +270,12 @@ static class Core {
     return (await agents).Where(a => a.Id == pane).Select(a => a.Session).FirstOrDefault() ?? "";
   }
 
-  public static async Task<string> Transcribe(byte[] wav) {
+  // model이 null이면 설정한 모델
+  public static async Task<string> Transcribe(byte[] wav, string model = null, CancellationToken stop = default(CancellationToken)) {
     var server = Settings.Dictation();
     if (server == null) throw new Exception("받아쓰기 서버가 없습니다. 트레이 아이콘의 설정에서 주소를 적어 주세요");
     var form = new MultipartFormDataContent();
-    form.Add(new StringContent(server[2]), "\"model\"");
+    form.Add(new StringContent(model ?? server[2]), "\"model\"");
     form.Add(new StringContent(Settings.Language), "\"language\"");
     var audio = new ByteArrayContent(wav);
     audio.Headers.ContentType = new MediaTypeHeaderValue("audio/wav");
@@ -282,7 +283,7 @@ static class Core {
     var request = new HttpRequestMessage(HttpMethod.Post, server[0] + "/audio/transcriptions") { Content = form };
     if (server[1] != "") request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", server[1]);
     HttpResponseMessage response;
-    try { response = await Http.SendAsync(request); }
+    try { response = await Http.SendAsync(request, stop); }
     catch (Exception) { throw new Exception("받아쓰기 서버에 연결되지 않습니다"); }
     var body = await response.Content.ReadAsStringAsync();
     if (!response.IsSuccessStatusCode) throw new Exception("받아쓰기 실패 (" + (int)response.StatusCode + ")");
@@ -581,7 +582,7 @@ static class Sound {
   });
   public static void Play(string name) { if (!Hush && !Calm.On && Settings.Get("sound") != "off") Task.Run(() => Out(all[name])); }
 
-  [StructLayout(LayoutKind.Sequential)] struct Block { public IntPtr Data; public int Length, Recorded; public IntPtr User; public int Flags, Loops; public IntPtr Next, Reserved; }
+  [StructLayout(LayoutKind.Sequential)] public struct Block { public IntPtr Data; public int Length, Recorded; public IntPtr User; public int Flags, Loops; public IntPtr Next, Reserved; }
   [DllImport("winmm.dll")] static extern int waveOutOpen(out IntPtr output, int device, byte[] format, IntPtr callback, IntPtr instance, int flags);
   [DllImport("winmm.dll")] static extern int waveOutPrepareHeader(IntPtr output, IntPtr block, int size);
   [DllImport("winmm.dll")] static extern int waveOutUnprepareHeader(IntPtr output, IntPtr block, int size);
@@ -663,12 +664,93 @@ static class Calm {
   }
 }
 
+// 마이크 녹음. 16kHz 16비트 모노이고, 녹음하는 동안에도 지금까지의 소리를 꺼낼 수 있다. 자리는 모두 바이트로 센다.
+class Recorder {
+  public const int Second = 32000;
+  const int Size = Second / 4, Count = 728; // 0.25초짜리 조각을 3분 남짓 미리 다 걸어 둔다. 콜백도 스레드도 필요 없다. 더 잘게 나누면 거는 데 오래 걸린다.
+  static readonly int Head = Marshal.SizeOf(typeof(Sound.Block));
+  static readonly byte[] Format = { 1, 0, 1, 0, 0x80, 0x3E, 0, 0, 0, 0x7D, 0, 0, 2, 0, 16, 0, 0, 0 };
+  [DllImport("winmm.dll")] static extern int waveInOpen(out IntPtr input, int device, byte[] format, IntPtr callback, IntPtr instance, int flags);
+  [DllImport("winmm.dll")] static extern int waveInPrepareHeader(IntPtr input, IntPtr block, int size);
+  [DllImport("winmm.dll")] static extern int waveInUnprepareHeader(IntPtr input, IntPtr block, int size);
+  [DllImport("winmm.dll")] static extern int waveInAddBuffer(IntPtr input, IntPtr block, int size);
+  [DllImport("winmm.dll")] static extern int waveInStart(IntPtr input);
+  [DllImport("winmm.dll")] static extern int waveInStop(IntPtr input);
+  [DllImport("winmm.dll")] static extern int waveInReset(IntPtr input);
+  [DllImport("winmm.dll")] static extern int waveInClose(IntPtr input);
+
+  readonly IntPtr input, memory; // memory: 조각의 머리말 전부, 그 뒤에 소리 전부
+  readonly byte[] test; // 점검용: 마이크 소리 대신 시간에 맞춰 내줄 파일
+  readonly Stopwatch clock = Stopwatch.StartNew();
+  int full, length;
+
+  public Recorder(string testWav) {
+    if (testWav != null) test = File.ReadAllBytes(testWav);
+    var code = waveInOpen(out input, Audio.Index(true), Format, IntPtr.Zero, IntPtr.Zero, 0);
+    if (code != 0) throw Failed(code);
+    memory = Marshal.AllocHGlobal(Count * (Head + Size));
+    for (var i = 0; i < Count; i++) {
+      Marshal.StructureToPtr(new Sound.Block { Data = memory + Count * Head + i * Size, Length = Size }, memory + i * Head, false);
+      if (code == 0) code = waveInPrepareHeader(input, memory + i * Head, Head);
+      if (code == 0) code = waveInAddBuffer(input, memory + i * Head, Head);
+      if (code == 0 && i == 3) code = waveInStart(input); // 나머지는 녹음을 시작해 놓고 건다
+    }
+    if (code != 0) { Close(); throw Failed(code); }
+  }
+  static Exception Failed(int code) { return new Exception(code == 2 || code == 6 ? "마이크를 찾지 못했습니다. 연결돼 있는지 확인해 주세요" : "마이크 녹음 오류 (" + code + ")"); }
+
+  // 지금까지 녹음한 길이
+  public int Length {
+    get {
+      if (test != null) return (int)Math.Min(clock.ElapsedMilliseconds * (Second / 1000), test.Length - 44);
+      for (; full < Count; full++) {
+        var block = (Sound.Block)Marshal.PtrToStructure(memory + full * Head, typeof(Sound.Block));
+        if ((block.Flags & 1) == 0) break; // 1: 다 찼다
+        length += block.Recorded;
+      }
+      return length;
+    }
+  }
+  void Copy(int from, byte[] to, int at, int size) {
+    if (test != null) Buffer.BlockCopy(test, 44 + from, to, at, size); else Marshal.Copy(memory + Count * Head + from, to, at, size);
+  }
+  public byte[] Wav(int from, int to) {
+    var wav = new byte[44 + to - from];
+    var writer = new BinaryWriter(new MemoryStream(wav));
+    writer.Write(Encoding.ASCII.GetBytes("RIFF")); writer.Write(wav.Length - 8); writer.Write(Encoding.ASCII.GetBytes("WAVEfmt ")); writer.Write(16);
+    writer.Write(Format, 0, 16); writer.Write(Encoding.ASCII.GetBytes("data")); writer.Write(to - from);
+    Copy(from, wav, 44, to - from);
+    return wav;
+  }
+  // from과 to 사이에서 가장 조용한 0.3초의 가운데. 말을 자를 자리다.
+  public int Quiet(int from, int to) {
+    const int Step = Second / 50, Wide = 15; // 0.02초씩 열다섯 칸
+    var sound = new byte[to - from];
+    Copy(from, sound, 0, sound.Length);
+    var loud = new double[sound.Length / Step];
+    for (var i = 0; i < loud.Length * Step; i += 2) loud[i / Step] += Math.Pow(BitConverter.ToInt16(sound, i), 2);
+    var best = Enumerable.Range(0, loud.Length - Wide + 1).OrderBy(i => loud.Skip(i).Take(Wide).Sum()).First();
+    return from + best * Step + Wide * Step / 2;
+  }
+  // 멈추고 녹음한 것 전부를 준다.
+  public byte[] Stop() {
+    waveInStop(input); // 덜 찬 마지막 조각도 넘겨받는다
+    return test ?? Wav(0, Length);
+  }
+  public void Close() {
+    waveInReset(input);
+    for (var i = 0; i < Count; i++) waveInUnprepareHeader(input, memory + i * Head, Head);
+    if (waveInClose(input) == 0) Marshal.FreeHGlobal(memory); // 닫지 못했으면 아직 쓰는 중일 수 있어서 그대로 둔다
+  }
+}
+
 enum Look { Listen, Wait, Work, Done, Error }
 
 // 말 한 번에 하나. 듣는 중 → 받아쓰는 중 → 보내기 직전 → 생각 중 → 답변을 거친다.
 class Card {
   public const int WaitMs = 2000; // 보내기 전에 취소할 수 있는 시간
   public string Session, State, Detail;
+  public string Preview = ""; // 말하는 동안 미리 받아쓴 글
   public string[] Target; // 보낼 곳
   public Look Look;
   public Follower Follower;
@@ -765,6 +847,8 @@ class App : Form {
   readonly Setup setup = new Setup();
   Card card; // 지금 말하고 있는 카드
   readonly System.Windows.Forms.Timer hold = new System.Windows.Forms.Timer { Interval = TapMs };
+  Recorder recorder;
+  CancellationTokenSource previewing;
   bool recording;
   bool joining; // 입력창에 쓰던 글이 있어서, 말한 것을 보내지 않고 그 뒤에 붙인다
   TaskCompletionSource<bool> waiting; // 보내기 직전인 말을 취소하는 스위치
@@ -834,13 +918,7 @@ class App : Form {
     else card.Set(Look.Error, error.Message, detail, 6000);
   }
 
-  [DllImport("winmm.dll", CharSet = CharSet.Unicode)] static extern int mciSendString(string command, StringBuilder result, int size, IntPtr callback);
-  static void Mci(string command) {
-    var code = mciSendString(command, null, 0, IntPtr.Zero);
-    if (code != 0) throw new Exception("마이크 녹음 오류 (" + code + ")");
-  }
-
-  // 지금 마이크 소리 크기 0~1. 작은 소리도 보이게 제곱근으로 편다. MCI는 녹음 중에 크기를 알려 주지 않아서 장치에 묻는다.
+  // 지금 마이크 소리 크기 0~1. 작은 소리도 보이게 제곱근으로 편다.
   static IMeter meter;
   public static double Loudness() {
     float peak;
@@ -871,12 +949,7 @@ class App : Form {
     card = null;
     joining = false;
     try {
-      mciSendString("close voicekey", null, 0, IntPtr.Zero);
-      Mci("open new type waveaudio alias voicekey");
-      var mic = Audio.Index(true);
-      if (mic >= 0) Mci("set voicekey input " + mic);
-      Mci("set voicekey time format ms bitspersample 16 channels 1 samplespersec 16000 bytespersec 32000 alignment 2");
-      Mci("record voicekey");
+      recorder = new Recorder(testWav);
       recording = true;
       limit.Start();
       hold.Start();
@@ -896,6 +969,29 @@ class App : Form {
     Preload(); // ← → 로 고를 목록
     Sound.Play("start");
     Sound.Hush = true;
+    Preview(mine);
+  }
+  // 말하는 동안 지금까지의 소리를 되풀이해 받아써서 보여 준다. 실패하면 조용히 다음에 다시 한다.
+  async void Preview(Card mine) {
+    const int Longest = 20 * Recorder.Second; // 한 번에 받아쓸 소리
+    var model = Settings.Get("preview");
+    if (model == "") return;
+    var stop = (previewing = new CancellationTokenSource()).Token;
+    var before = ""; // 길어져서 글을 굳힌 앞부분
+    var from = 0; // 아직 굳히지 않은 소리의 시작
+    for (var cut = false; ;) {
+      if (!cut) await Task.Delay(700);
+      if (stop.IsCancellationRequested) return;
+      var to = recorder.Length;
+      cut = to - from > Longest;
+      if (cut) to = recorder.Quiet(from + 5 * Recorder.Second, from + Longest - Recorder.Second);
+      try {
+        var text = (await Core.Transcribe(recorder.Wav(from, to), model, stop)).TrimEnd('.'); // 말이 덜 끝나도 마침표를 붙인다
+        if (stop.IsCancellationRequested) return;
+        text = (before + " " + text).Trim();
+        if (cut) { before = text; from = to; } else mine.Preview = text; // 굳힌 뒤에는 나머지까지 받아써서 한꺼번에 보여 준다
+      } catch (Exception) { cut = false; }
+    }
   }
   // 말하는 동안 받을 에이전트를 옆으로 바꾼다
   void Aim(int step) {
@@ -906,7 +1002,12 @@ class App : Form {
     card.Session = next == null ? Slider.NewName : next.Session;
     Board.One.Changed(card);
   }
-  void Discard() { recording = Sound.Hush = false; limit.Stop(); hold.Stop(); mciSendString("close voicekey", null, 0, IntPtr.Zero); }
+  void Discard() {
+    recording = Sound.Hush = false; limit.Stop(); hold.Stop();
+    if (previewing != null) previewing.Cancel();
+    if (recorder != null) recorder.Close();
+    recorder = null;
+  }
   void Cancel() {
     if (!recording) { if (waiting != null) waiting.TrySetResult(true); return; }
     Discard();
@@ -947,14 +1048,9 @@ class App : Form {
       var target = Core.Target();
       mine = new Card(Look.Work, target == null ? Slider.NewName : target[1], "", "", 0) { Target = target };
     }
-    var file = Path.Combine(Path.GetTempPath(), "voicekey-" + Guid.NewGuid().ToString("N") + ".wav");
     try {
       byte[] wav;
-      try {
-        Mci("stop voicekey");
-        Mci("save voicekey \"" + file + "\"");
-        wav = File.ReadAllBytes(testWav ?? file);
-      } finally { Discard(); File.Delete(file); }
+      try { wav = recorder.Stop(); } finally { Discard(); }
       mine.Set(Look.Work, "받아쓰는 중…", "", 0);
       text = await Core.Transcribe(wav);
       if (text == "") { mine.Set(Look.Error, "들린 말이 없습니다", "", 2000); return; }

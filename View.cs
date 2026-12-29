@@ -908,7 +908,16 @@ class Board : Float {
     var all = new StackPanel { Tag = "above", Margin = new Thickness(0, 10, 0, 0), Background = Touch, HorizontalAlignment = HorizontalAlignment.Left };
     all.MouseLeftButtonUp += delegate { card.Close(); };
     if (card.Session != "") all.Children.Add(Hold(Band(card.Session), Pane(card)));
-    if (card.Look == Look.Listen) all.Children.Add(Strip(Ink, 17, 12, Row(Wave(), Gap(Clock(card, 22, Fore), 24))));
+    if (card.Look == Look.Listen) {
+      all.Children.Add(Strip(Ink, 17, 12, Row(Wave(), Gap(Clock(card, 22, Fore), 24))));
+      var heard = Lines("", 18, Dim, 5);
+      var box = Gap(Strip(Ink, 17, 8, new Border { MaxHeight = heard.MaxHeight, Child = heard }), 0, 3);
+      heard.MaxHeight = double.PositiveInfinity; heard.TextTrimming = TextTrimming.None; heard.VerticalAlignment = VerticalAlignment.Bottom; // 길면 끝부분이 보이게
+      Action show = () => { heard.Text = card.Preview; box.Visibility = card.Preview == "" ? Visibility.Collapsed : Visibility.Visible; };
+      show();
+      live.Add(show);
+      all.Children.Add(box);
+    }
     else if (card.Look == Look.Wait) {
       var words = Lines(card.State, 25, Fore, 5);
       words.FontWeight = FontWeights.SemiBold;
