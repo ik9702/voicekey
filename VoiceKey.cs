@@ -44,6 +44,20 @@ static class Core {
     }
     return all;
   }
+  // 에이전트마다 마지막으로 말을 건 때. 한 줄에 "때<탭>이름".
+  static readonly string UsedFile = Path.Combine(Application.StartupPath, "used.txt");
+  static readonly Dictionary<string, long> used = File.Exists(UsedFile) ? File.ReadAllLines(UsedFile).Select(l => l.Split(new[] { '\t' }, 2)).ToDictionary(p => p[1], p => long.Parse(p[0])) : new Dictionary<string, long>();
+  static long Used(Agent agent) { long when; return agent == null ? long.MaxValue : agent.Id == 0 ? -1 : used.TryGetValue(agent.Session, out when) ? when : 0; }
+  public static void Use(string session, DateTime when) {
+    long before;
+    if (used.TryGetValue(session, out before) && before >= when.Ticks) return;
+    used[session] = when.Ticks;
+    File.WriteAllLines(UsedFile, used.Select(u => u.Value + "\t" + u.Key));
+  }
+  // 마지막에 쓴 세션부터, 한 세션 안에서도 마지막에 쓴 에이전트부터. "새 세션"은 맨 앞, "새 에이전트" 칸은 그 세션의 맨 끝이다.
+  public static List<Agent> Recent(List<Agent> agents) {
+    return agents.GroupBy(a => a == null ? "" : a.Group).OrderByDescending(g => g.Max(a => Used(a))).SelectMany(g => g.OrderByDescending(a => Used(a))).ToList();
+  }
   static string[] opened; // 새로 여는 칸으로 방금 연 에이전트. 사용자가 다시 고르면 비운다.
   static Task ready; // opened가 말을 받을 수 있게 되면 끝난다
   static readonly SemaphoreSlim opening = new SemaphoreSlim(1);
@@ -804,6 +818,7 @@ class Card {
     if (Gone) return;
     Follower = follower;
     Session = follower.Session;
+    Core.Use(Session, follower.Sent);
     Told = DateTime.UtcNow;
     Since = aside ? DateTime.MinValue : DateTime.UtcNow;
     Set(Look.Work, "", "", 0);
@@ -909,7 +924,7 @@ class App : Form {
       held => BeginInvoke((Action)(() => Up(held))),
       () => BeginInvoke((Action)Cancel),
       step => BeginInvoke((Action)(() => Aim(step))),
-      pressed => BeginInvoke((Action)(() => Enter(pressed))));
+      pressed => BeginInvoke((Action)(() => Close(pressed))));
     prompt.Answered += Reply;
     slider.Entered += text => {
       var target = slider.Target;
@@ -1051,7 +1066,7 @@ class App : Form {
   }
   string Suggested { get { var reading = Board.One.Reading; return reading == null ? null : Board.One.Suggest(reading[1]); } }
   // 답변이 떠 있을 때의 Enter. 추천 문장이 있으면 꾹 누르는 것일 수 있어서 뗄 때 닫고, 없으면 바로 닫는다.
-  void Enter(bool pressed) {
+  void Close(bool pressed) {
     if (pressed && Suggested != null) { taking.Start(); return; }
     if (!pressed && !taking.Enabled) return;
     taking.Stop();
@@ -1132,7 +1147,7 @@ class App : Form {
       if (Core.Opens(mine.Target)) mine.Target = null; // 이어서 하는 말은 방금 연 에이전트가 이름으로 받는다
       Sound.Play("sent");
       if (follower != null) mine.Follow(follower);
-      else mine.Set(Look.Done, "보냈습니다", text, 3500);
+      else { Core.Use(mine.Session, DateTime.UtcNow); mine.Set(Look.Done, "보냈습니다", text, 3500); }
     } catch (Exception error) { Fail(mine, error, text); }
   }
 

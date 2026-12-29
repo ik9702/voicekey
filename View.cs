@@ -1219,7 +1219,7 @@ class Slider : Float {
     box.CaretIndex = box.Text.Length;
   }
   public void Fill(List<Agent> next) {
-    items = next;
+    items = Core.Recent(next);
     at = Find(Target);
     Draw();
   }

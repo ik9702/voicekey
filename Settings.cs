@@ -181,8 +181,8 @@ class Setup : Float {
     sample.HorizontalAlignment = HorizontalAlignment.Center;
     all.Children.Add(new Border { Background = new LinearGradientBrush(Colors.White, Color.FromRgb(0x3B, 0x7D, 0xB8), 0), Padding = new Thickness(0, 14, 0, 14), Child = sample }); // 밝은 화면 위에서 읽히는지 볼 수 있게
     var length = Text("", 13, Dim);
-    rest.ValueChanged += delegate { length.Text = (int)rest.Value + "초 뒤에 화면 위 가운데의 동그라미로 보내기"; };
-    System.Windows.Automation.AutomationProperties.SetName(rest, "동그라미로 보내기까지 기다리는 시간");
+    rest.ValueChanged += delegate { length.Text = "말풍선이 사라지는 시간 " + (int)rest.Value + "초  ·  지나면 화면 위 가운데의 동그라미가 됩니다"; };
+    System.Windows.Automation.AutomationProperties.SetName(rest, "말풍선이 사라지는 시간");
     all.Children.Add(Gap(length, 0, 14));
     all.Children.Add(rest);
     all.Children.Add(Gap(Text("소리", 17, Fore, true), 0, 22));
