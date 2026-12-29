@@ -139,7 +139,7 @@ static class Shortcut {
 class Setup : Float {
   readonly WrapPanel keys = new WrapPanel();
   readonly TextBlock about = Lines("", 14, Dim, 3), problem = Lines("", 14, Signal, 3);
-  readonly TextBox server = Box(), model = Box(), language = Box(), home = Box(), folder = Box();
+  readonly TextBox server = Box(), model = Box(), preview = Box(), language = Box(), home = Box(), folder = Box();
   readonly PasswordBox secret = new PasswordBox { FontSize = 16, Foreground = Fore, CaretBrush = Fore, Background = Brushes.Transparent, BorderBrush = Gray, BorderThickness = new Thickness(0, 0, 0, 1), Padding = new Thickness(0, 3, 0, 3) };
   readonly CheckBox login = new CheckBox { Content = "로그인하면 자동으로 켜기", FontSize = 16, Foreground = Fore, Margin = new Thickness(0, 20, 0, 0) };
   readonly CheckBox sound = new CheckBox { Content = "효과음 내기", FontSize = 16, Foreground = Fore, Margin = new Thickness(0, 8, 0, 0) };
@@ -162,7 +162,7 @@ class Setup : Float {
     all.Children.Add(Gap(about, 0, 6));
     all.Children.Add(Gap(Text("받아쓰기 서버", 17, Fore, true), 0, 22));
     all.Children.Add(Lines("OpenAI와 같은 방식의 서버면 됩니다(예: https://api.openai.com/v1). 비워 두면 omp의 받아쓰기 설정을 씁니다.", 14, Dim, 3));
-    Add(all, "주소", server); Add(all, "API 키", secret); Add(all, "모델", model); Add(all, "말하는 언어 (ko, en, ja …)", language);
+    Add(all, "주소", server); Add(all, "API 키", secret); Add(all, "모델", model); Add(all, "말하는 동안 미리 보여 줄 모델 (비우면 끔)", preview); Add(all, "말하는 언어 (ko, en, ja …)", language);
     all.Children.Add(Gap(Text("에이전트", 17, Fore, true), 0, 22));
     all.Children.Add(tern); all.Children.Add(direct); all.Children.Add(claude);
     Add(all, "새 에이전트의 작업 폴더", folder);
@@ -228,7 +228,7 @@ class Setup : Float {
     if (IsVisible) { Activate(); return; }
     picked.Clear(); picked.AddRange(Shortcut.Saved);
     Keys();
-    server.Text = Settings.Get("server"); secret.Password = Settings.Secret; model.Text = Settings.Get("model"); language.Text = Settings.Language;
+    server.Text = Settings.Get("server"); secret.Password = Settings.Secret; model.Text = Settings.Get("model"); preview.Text = Settings.Get("preview"); language.Text = Settings.Language;
     home.Text = Settings.Home; folder.Text = Settings.Folder;
     login.IsChecked = Settings.First || Settings.AtLogin;
     sound.IsChecked = Settings.Get("sound") != "off";
@@ -276,7 +276,7 @@ class Setup : Float {
     if (name.IndexOfAny("\"\\/:\t".ToCharArray()) >= 0 || name.StartsWith("-")) { problem.Text = "세션 이름에 쓸 수 없는 글자가 있습니다."; return; }
     if (place != "" && !Directory.Exists(place)) { problem.Text = "작업 폴더가 없습니다: " + place; return; }
     Shortcut.Saved = picked.ToArray();
-    Settings.Put("server", server.Text.Trim()); Settings.Secret = secret.Password.Trim(); Settings.Put("model", model.Text.Trim()); Settings.Put("language", language.Text.Trim());
+    Settings.Put("server", server.Text.Trim()); Settings.Secret = secret.Password.Trim(); Settings.Put("model", model.Text.Trim()); Settings.Put("preview", preview.Text.Trim()); Settings.Put("language", language.Text.Trim());
     Settings.Put("mode", Chosen);
     Settings.Put("sound", sound.IsChecked == true ? "on" : "off");
     Keep(mic, true); Keep(speaker, false);
