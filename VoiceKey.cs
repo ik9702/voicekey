@@ -331,6 +331,8 @@ class Follower {
   public bool Waits; // 뒤에서 도는 작업이나 하위 에이전트가 끝나기를 기다린다
   public Follower[] Helpers = new Follower[0]; // 지금 일하고 있는 하위 에이전트
   readonly Dictionary<string, Follower> under = new Dictionary<string, Follower>();
+  bool parked; // 답은 읽었고, 남은 하위 에이전트가 이 에이전트를 깨우기를 기다린다
+  DateTime helped; // 기다리는 동안 하위 에이전트가 마지막으로 일하고 있던 때
   public string Suggest; // 이 답변에 이어 할 만한 말
   string turn; // 마지막 답변의 ID
   DateTime until;
@@ -407,7 +409,15 @@ class Follower {
   public void Poll() {
     Read();
     if (file != null) Helpers = Ended ? new Follower[0] : Gather().ToArray();
+    if (Helpers.Length > 0) helped = DateTime.UtcNow;
   }
+  public void Park() {
+    parked = Working = Waits = true;
+    Answer = null; Steps = new string[0]; Status = "하위 에이전트를 기다리는 중";
+    helped = DateTime.UtcNow;
+  }
+  // 기다렸는데 깨어나지 않는다. 하위 에이전트가 끝나고 깨어나 첫 말을 적기까지 1분 넘게 걸리기도 한다.
+  public bool Forgotten { get { return parked && (Ended || (DateTime.UtcNow - helped).TotalMinutes > 2); } }
   // omp의 하위 에이전트는 기록과 이름이 같은 폴더에 제 기록을 남긴다. 20분 넘게 조용하면 갑자기 꺼진 것이다.
   List<Follower> Gather() {
     var busy = new List<Follower>();
@@ -474,14 +484,16 @@ class Follower {
       var data = entry.ContainsKey("data") ? entry["data"] as Json : null;
       if (Get(entry, "customType") == "tool_execution_start" && data != null) {
         Status = Get(data, "toolName") == "ask" ? "질문에 답을 기다리는 중" : Get(data, "intent");
-        Waits = Get(data, "toolName") == "wait";
+        Waits = Get(data, "toolName") == "wait" || Get(data, "toolName") == "vibe_wait";
       }
-      if (Get(entry, "customType") == "session_exit" && Working) { Working = false; finished = Time(entry); Answer = "세션이 종료됐습니다."; }
+      if (Get(entry, "customType") == "session_exit" && parked) Ended = true;
+      else if (Get(entry, "customType") == "session_exit" && Working) { Working = false; finished = Time(entry); Answer = "세션이 종료됐습니다."; }
     }
     if (Get(entry, "type") != "message") return;
     turn = Suggest = null;
     Waits = false;
-    if (IsUser(entry)) { Ended = !Working; return; } // 답이 끝난 뒤의 새 말은 이 카드의 일이 아니다
+    if (IsUser(entry)) { Ended = !Working || parked; return; } // 답이 끝난 뒤의 새 말은 이 카드의 일이 아니다
+    parked = false;
     var message = (Json)entry["message"];
     Status = "";
     if (Get(message, "role") != "assistant") return;
@@ -831,6 +843,14 @@ class Card {
     Set(Look.Work, "", "", 0);
     Board.One.Followed(this);
   }
+  // 답을 다 읽었다. 하위 에이전트가 아직 일하고 있으면 일이 끝난 것이 아니니, 깨어나 다시 답할 때까지 동그라미로 둔다.
+  public void Dismiss() {
+    if (!Answered || Follower.Ended || Follower.Helpers.Length == 0) { Close(); return; }
+    Follower.Park();
+    answer = null; steps = Follower.Steps;
+    Look = Look.Work; Since = DateTime.MinValue; Full = false;
+    Board.One.Parked(this);
+  }
   public void Close() {
     if (Gone) return;
     Gone = true;
@@ -855,6 +875,7 @@ class Card {
     polling = true;
     try { await Task.Run(() => { Follower.Poll(); Follower.Advise(); }); } finally { polling = false; }
     if (Gone) return;
+    if (Follower.Forgotten) { Follower.Working = false; Close(); return; } // 일하는 도중에 닫은 것으로 치지 않아야 다시 깨어났을 때 뜬다
     var look = Follower.Working ? Look.Work : Look.Done;
     var news = Follower.Answer != answer;
     var names = string.Join("\n", Follower.Helpers.Select(h => h.Session));

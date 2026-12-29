@@ -575,6 +575,10 @@ class Board : Float {
   public void Remove(Card card) {
     cards.Remove(card);
     if (card.Follower != null) Save();
+    Parked(card);
+  }
+  // 보던 카드가 없어졌거나 동그라미가 됐다
+  public void Parked(Card card) {
     var unread = Calm.On ? null : cards.FirstOrDefault(c => c.Unread);
     if (selected == card && unread != null) Select(unread);
     else { if (selected == card) selected = cards.Contains(back) ? back : null; Render(); } // 보던 것이 동그라미가 됐으면 그대로 둔다
@@ -601,7 +605,7 @@ class Board : Float {
     if (selected != null && selected.Answered && Folded(selected)) { selected.Since = DateTime.UtcNow; Render(); return true; } // 접혀서 못 봤을 수 있으니 먼저 펼친다
     var closing = selected != null && selected.Answered ? selected : null;
     var next = Next(closing);
-    if (closing != null) closing.Close();
+    if (closing != null) closing.Dismiss();
     if (next != null) Select(next);
     return closing != null || next != null;
   }
@@ -916,14 +920,14 @@ class Board : Float {
   }
   static Border Cross(Card card) {
     var cross = new Border { Background = Touch, Cursor = Cursors.Hand, Padding = new Thickness(12, 0, 12, 0), Child = Text("✕", 16, Fore) };
-    cross.MouseLeftButtonUp += (s, e) => { e.Handled = true; card.Close(); };
+    cross.MouseLeftButtonUp += (s, e) => { e.Handled = true; card.Dismiss(); };
     return Feel(cross);
   }
 
   // 아직 보내지 않은 말, 그리고 짧은 알림
   UIElement Speech(Card card) {
     var all = new StackPanel { Tag = "above", Margin = new Thickness(0, 10, 0, 0), Background = Touch, HorizontalAlignment = HorizontalAlignment.Left };
-    all.MouseLeftButtonUp += delegate { card.Close(); };
+    all.MouseLeftButtonUp += delegate { card.Dismiss(); };
     if (card.Session != "") all.Children.Add(Hold(Band(card.Session), Pane(card)));
     if (card.Look == Look.Listen) {
       all.Children.Add(Strip(Ink, 17, 12, Row(Wave(card.Wave), Gap(Clock(card, 22, Fore), 24))));
