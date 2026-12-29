@@ -677,7 +677,7 @@ class Board : Float {
     var text = card.Follower.Answer;
     return card != selected || text == null || card.Age > Card.Rest + text.Length / 6.0 || !card.Full && Brief(text, out more) != null;
   }
-  static string[] Pane(Card card) { return card.Session == Slider.NewName || card.Target != null && Core.Opens(card.Target) ? null : card.Target ?? new[] { "", card.Session }; }
+  static string[] Pane(Card card) { return Settings.Ask == "" && card.Session == Slider.NewName || card.Target != null && Core.Opens(card.Target) ? null : card.Target ?? new[] { "", card.Session }; }
   static Mood Feeling(Card card) {
     return card.Look != Look.Work ? Mood.Done : card.Follower.Status.StartsWith("질문") || Prompt.Asks(card.Session) ? Mood.Ask : card.Follower.Waits ? Mood.Wait : Mood.Work;
   }
@@ -1029,7 +1029,7 @@ class Board : Float {
     return all;
   }
 
-  string Hint(Card card) { return card == peek ? "누르면 펼쳐 두기" : "키를 짧게 누르면 이어 쓰기  ·  Enter " + (Next(card) == null ? "닫기" : "다음 답변") + (card.Follower.Suggest == null ? "" : "  ·  꾹 누르면 추천 쓰기"); }
+  string Hint(Card card) { return card == peek ? "누르면 펼쳐 두기" : "타자를 치면 이어 쓰기  ·  Enter " + (Next(card) == null ? "닫기" : "다음 답변") + (card.Follower.Suggest == null ? "" : "  ·  꾹 누르면 추천 쓰기"); }
   // 답변. 결론이 먼저 크게, 내가 한 말은 끝에 조용히.
   UIElement Article(Card card) {
     var all = new StackPanel { Tag = "above", Margin = new Thickness(0, 0, 0, 14), Width = Wide + 20, HorizontalAlignment = HorizontalAlignment.Left };
@@ -1140,7 +1140,7 @@ class Board : Float {
 
 // 보낼 에이전트를 고르고 타자로 보내는 창. 세션은 옆으로, 같은 세션의 에이전트는 아래로 놓인다. 맨 왼쪽은 새 에이전트. 옮기는 즉시 고른 것이 된다. 쓰다 만 글은 닫아도 남는다.
 class Slider : Float {
-  public const string NewName = "새 세션";
+  public static string NewName { get { return Settings.Ask == "" ? "새 세션" : Settings.Ask; } } // 맨 앞 칸
   public event Action<string> Entered;
   public event Action Skipped; // 아무것도 안 쓰고 Enter
   readonly StackPanel all = new StackPanel { VerticalAlignment = VerticalAlignment.Top, HorizontalAlignment = HorizontalAlignment.Left };
@@ -1245,7 +1245,7 @@ class Slider : Float {
     }
     lit = at;
     about.Foreground = box.CaretBrush = Hue(at < 0 || items[at] == null ? "" : items[at].Session);
-    Say(about, at < 0 ? "← → 로 고르세요" : items[at] == null ? (Settings.Direct ? "" : Core.Home + " 세션에 ") + "새 에이전트를 엽니다" : items[at].Title);
+    Say(about, at < 0 ? "← → 로 고르세요" : at == 0 && Settings.Ask != "" ? "여기에 질문합니다" + (items[0] == null ? "" : "  ·  " + items[0].Title) : items[at] == null ? (Settings.Direct ? "" : Core.Home + " 세션에 ") + "새 에이전트를 엽니다" : items[at].Title);
   }
   public void Pick(Agent agent) { Pick(items.IndexOf(agent)); }
   void Pick(int index) {

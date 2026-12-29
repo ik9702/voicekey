@@ -27,7 +27,7 @@ static class Core {
   static readonly string TargetFile = Path.Combine(Application.StartupPath, "target.txt"); // "블록ID<탭>세션 이름"
   static readonly HttpClient Http = new HttpClient { Timeout = TimeSpan.FromSeconds(60) };
 
-  // null이면 Home 세션에 새 에이전트를 열어 거기로 보낸다. 아무것도 고르지 않았을 때의 기본값이다. 한 번 열면 그 에이전트가 고른 것이 된다.
+  // null이면 기본 에이전트(Settings.Ask)에게 보낸다. 정해 두지 않았으면 Home 세션에 새 에이전트를 열어 거기로 보내고, 그 에이전트가 고른 것이 된다.
   public static string[] Target() {
     var parts = File.Exists(TargetFile) ? File.ReadAllText(TargetFile).Trim().Split('\t') : new string[0];
     return parts.Length == 2 ? parts : null;
@@ -35,11 +35,12 @@ static class Core {
   // 세션마다 맨 끝에 있는 "새 에이전트" 칸. 블록 ID가 0이고 이름은 세션 이름 뒤에 이것을 붙인다.
   const string Another = " · 새 에이전트";
   public static bool Opens(string[] target) { return target == null || target[0] == "0"; }
-  // 고르는 창에 나오는 순서. null은 새 세션.
+  // 고르는 창에 나오는 순서. null은 새 세션. 기본 에이전트를 정해 두었으면 새 세션 대신 그 에이전트가 맨 앞이고, 아직 없으면 null이 그 자리다.
   public static List<Agent> Choices(List<Agent> agents) {
-    var all = new List<Agent> { null };
+    var ask = agents.FirstOrDefault(a => a.Session == Settings.Ask);
+    var all = new List<Agent> { ask == null ? null : new Agent { Id = ask.Id, Session = ask.Session, Group = "", Title = ask.Title, Program = ask.Program } };
     foreach (var session in agents.GroupBy(a => a.Group)) {
-      all.AddRange(session);
+      all.AddRange(session.Where(a => a != ask));
       if (!Settings.Direct) all.Add(new Agent { Group = session.Key, Session = session.Key + Another, Title = session.Key + " 세션에 새 에이전트를 엽니다" });
     }
     return all;
@@ -56,7 +57,7 @@ static class Core {
   }
   // 마지막에 쓴 세션부터, 한 세션 안에서도 마지막에 쓴 에이전트부터. "새 세션"은 맨 앞, "새 에이전트" 칸은 그 세션의 맨 끝이다.
   public static List<Agent> Recent(List<Agent> agents) {
-    return agents.GroupBy(a => a == null ? "" : a.Group).OrderByDescending(g => g.Max(a => Used(a))).SelectMany(g => g.OrderByDescending(a => Used(a))).ToList();
+    return agents.GroupBy(a => a == null ? "" : a.Group).OrderByDescending(g => g.Key == "" ? long.MaxValue : g.Max(a => Used(a))).SelectMany(g => g.OrderByDescending(a => Used(a))).ToList();
   }
   static string[] opened; // 새로 여는 칸으로 방금 연 에이전트. 사용자가 다시 고르면 비운다.
   static Task ready; // opened가 말을 받을 수 있게 되면 끝난다
@@ -147,11 +148,10 @@ static class Core {
 
   public const string Narrate = "사용자는 채팅창을 보지 않고 작은 알림창으로 진행 상황만 본다. 도구를 쓰는 일이면 단계가 바뀔 때마다 지금 무엇을 왜 하는지 쉬운 한국어 한 문장으로 먼저 알린다. 코드, 파일 경로, 명령어는 그 문장에 넣지 않는다. 도구의 i 값도 짧은 한국어로 적는다. 마지막 답은 결론 한 문장으로 시작하고, 사용자가 더 읽거나 정할 것이 없으면 그 한 문장으로 끝낸다.";
   public static string Home { get { return Settings.Home; } }
-  // 한 세션에 연 에이전트들을 구분하는 이름. SendNew가 연 탭에는 "세션 이름 번호"가 붙어 있다.
+  // 한 세션에 연 에이전트들을 구분하는 이름. 탭에 붙인 이름이 있으면 그것이다. SendNew가 연 탭에는 "세션 이름 번호"가 붙어 있다.
   static string Label(Json session, Json tab) {
-    var name = (string)session["name"];
     var own = tab["name"] as string;
-    return own != null && own.StartsWith(name + " ") ? own : name;
+    return string.IsNullOrEmpty(own) ? (string)session["name"] : own;
   }
   // target이 null이면 Home 세션의 정해 둔 폴더에, 아니면 그 세션에 그 세션이 쓰는 폴더로 연다.
   static async Task<Follower> SendNew(string[] target, string text) {
@@ -160,9 +160,11 @@ static class Core {
     var names = home == null ? new List<string>() : List(home, "tabs").SelectMany(t => List(t, "blocks").Select(b => Label(home, t))).ToList();
     var number = Math.Max(2, names.Count(n => n == Home) + 1); // 앞 번호는 원래 있던 에이전트들의 것이다
     while (names.Contains(Home + " " + number)) number++;
-    groups[Home + " " + number] = Home;
+    var asked = target == null && Settings.Ask != "";
+    var name = asked ? Settings.Ask : Home + " " + number;
+    groups[name] = Home;
     text = text.TrimStart('-', '@', ' '); // omp가 옵션이나 파일로 읽지 않게
-    var follower = await Task.Run(() => new Follower(Home + " " + number, text));
+    var follower = await Task.Run(() => new Follower(name, text));
     // 말에 든 $()나 ;가 명령으로 실행되지 않게 감싸는 일은 Tern이 한다.
     var used = target == null || home == null ? null : List(home, "tabs").SelectMany(t => List(t, "blocks")).Select(b => b["cwd"] as string).FirstOrDefault(Directory.Exists);
     var folder = (used ?? Settings.Folder).TrimEnd('\\');
@@ -170,7 +172,10 @@ static class Core {
     var made = (Json)Parse(await Tern("new " + (home == null ? "session" : "tab") + " \"" + Home + "\" --json --cwd \"" + folder + "\" -- omp --append-system-prompt \"" + Narrate + "\" \"" + text + "\""));
     await Tern("rename " + made["block"] + " \"" + follower.Session + "\"");
     var now = Target();
-    if (target == null ? now == null : now != null && now.SequenceEqual(target)) { // 여는 사이에 사용자가 다른 세션을 골랐으면 그대로 둔다
+    if (asked) {
+      opened = new[] { made["block"].ToString(), name };
+      ready = Started(follower);
+    } else if (target == null ? now == null : now != null && now.SequenceEqual(target)) { // 여는 사이에 사용자가 다른 세션을 골랐으면 그대로 둔다
       Choose(new Agent { Id = Convert.ToInt64(made["block"]), Session = follower.Session });
       opened = Target();
       ready = Started(follower);
@@ -186,19 +191,21 @@ static class Core {
   public static async Task<Follower> Send(string[] target, string text) {
     text = Regex.Replace(text, @"\s+", " ").Replace('"', '\'').TrimEnd('\\');
     if (Settings.Direct) return await Local.Send(target, text);
+    if (target == null && Settings.Ask != "") target = new[] { "", Settings.Ask };
     if (Opens(target)) {
       // 앞서 한 말이 새 에이전트를 여는 동안 이어서 말했으면 그 에이전트로 보낸다.
       await opening.WaitAsync();
       try {
-        if (opened == null) return await SendNew(target, text);
+        if (opened == null || Settings.Ask != "") return await SendNew(target, text);
         target = opened;
       } finally { opening.Release(); }
     }
-    if (opened != null && opened[0] == target[0]) await ready;
+    if (opened != null && opened[1] == target[1]) await ready;
     var agents = await Agents();
     // Tern을 다시 켜서 ID가 바뀌었으면 이름으로 찾는다.
     var to = agents.FirstOrDefault(a => a.Id.ToString() == target[0])
       ?? agents.FirstOrDefault(a => a.Session == target[1]);
+    if (to == null && target[1] == Settings.Ask) return await SendNew(null, text); // 기본 에이전트를 닫았으면 같은 이름으로 새로 연다
     if (to == null && target[1].StartsWith(Home + " ")) { // 우리가 연 에이전트를 닫았으면 새로 연다
       var now = Target();
       if (now != null && now[0] == target[0]) Choose(null);
@@ -924,7 +931,9 @@ class App : Form {
       held => BeginInvoke((Action)(() => Up(held))),
       () => BeginInvoke((Action)Cancel),
       step => BeginInvoke((Action)(() => Aim(step))),
-      pressed => BeginInvoke((Action)(() => Close(pressed))));
+      pressed => BeginInvoke((Action)(() => Close(pressed))),
+      () => BeginInvoke((Action)Write));
+    slider.IsVisibleChanged += delegate { if (!slider.IsVisible) KeyHook.Decline(); };
     prompt.Answered += Reply;
     slider.Entered += text => {
       var target = slider.Target;
@@ -1072,6 +1081,11 @@ class App : Form {
     taking.Stop();
     if (Board.One.Reading != null) Board.One.NextAnswer();
   }
+  // 답변이 떠 있을 때 친 글자. 입력창을 열고 거기에 다시 친다.
+  void Write() {
+    try { if (Board.One.Reading != null && !slider.IsVisible) Choose(); }
+    finally { BeginInvoke((Action)hook.Replay); }
+  }
   // 입력창과 함께 그 답변도 닫는다
   void Dismiss() {
     slider.Shut();
@@ -1143,6 +1157,7 @@ class App : Form {
   static async void Deliver(Card mine, string text) {
     try {
       mine.Set(Look.Work, "보내는 중…", text, 0);
+      if (Settings.Ask != "" && Core.Target() != null) Core.Choose(null); // 다른 에이전트를 고른 것은 한 번만이다
       var follower = await Core.Send(mine.Target, text);
       if (Core.Opens(mine.Target)) mine.Target = null; // 이어서 하는 말은 방금 연 에이전트가 이름으로 받는다
       Sound.Play("sent");
@@ -1194,7 +1209,51 @@ class KeyHook {
   static long typed;
   static IntPtr draft; // 글자를 치고 아직 Enter를 누르지 않은 창
   bool eating; // 받은 Enter를 뗄 때까지 반복 신호도 삼킨다
-  public static void Reading(object now) { Volatile.Write(ref answer, now); }
+  public static void Reading(object now) {
+    if (now == answer) return;
+    front = GetForegroundWindow();
+    opened = DateTime.UtcNow.Ticks;
+    offered = now != null;
+    Volatile.Write(ref answer, now);
+  }
+  // 답변이 떠 있을 때 글자를 치면 이어 쓰는 말로 받는다. 답변이 뜬 뒤 다른 곳을 눌렀거나, 창을 옮겼거나, 그 창에 쓰다 만 글이 있거나, 입력창을 그냥 닫았으면 쓰던 프로그램의 것이다.
+  static volatile bool offered;
+  static IntPtr front; // 답변이 떴을 때 앞에 있던 창
+  static long opened;
+  public static void Decline() { offered = false; }
+  static bool Offered { get {
+    var now = GetForegroundWindow();
+    return offered && now == front && now != draft && DateTime.UtcNow.Ticks - opened > TimeSpan.TicksPerSecond && Idle && (Pressed() & ~4) == 0 && !Own();
+  } }
+  static bool Letter(int code) { return code >= 0x30 && code <= 0x5A || code >= 0x60 && code <= 0x6F || code >= 0xBA && code <= 0xC0 || code >= 0xDB && code <= 0xDF || code == 0xE2; }
+  // 입력창이 열리는 동안 친 키를 모아 두었다가 Replay에서 차례대로 다시 친다. {키, 스캔 코드, Shift}
+  static readonly IntPtr Again = (IntPtr)0x564B; // 다시 친 키라는 표식
+  readonly Queue<int[]> caught = new Queue<int[]>();
+  bool catching; // caught를 잠그고 본다
+  int repeating;
+  bool Catch(ref Key key, bool pressed) {
+    lock (caught) {
+      if (!catching && !(pressed && (key.Flags & 0x10) == 0 && Letter(key.Code) && Offered) || Shortcut.Modifier(key.Code) != 0) return false;
+      if (!pressed) repeating = 0;
+      else if (key.Code != repeating) caught.Enqueue(new[] { repeating = key.Code, key.Scan, Pressed() & 4 });
+      if (catching) return true;
+      return catching = true;
+    }
+  }
+  public void Replay() {
+    while (true) {
+      int[] key;
+      lock (caught) {
+        if (caught.Count == 0) { catching = false; repeating = 0; return; }
+        key = caught.Dequeue();
+      }
+      var shift = key[2] != 0 && (Pressed() & 4) == 0; // 벌써 뗐으면 대신 누른다
+      if (shift) Send(0x10, 0x2A, 0);
+      Send(key[0], key[1], 0); Send(key[0], key[1], 2);
+      if (shift) Send(0x10, 0x2A, 2);
+    }
+  }
+  static void Send(int code, int scan, int flags) { keybd_event((byte)code, (byte)scan, flags, Again); }
   static bool Idle { get { return DateTime.UtcNow.Ticks - typed > (draft != IntPtr.Zero && draft == GetForegroundWindow() ? 3 : 1) * TimeSpan.TicksPerSecond; } }
   [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll")] static extern int GetWindowThreadProcessId(IntPtr window, out int process);
@@ -1214,10 +1273,13 @@ class KeyHook {
   public bool Held { get { return held; } }
   public void Release() { held = false; }
 
-  public KeyHook(Action down, Action<long> up, Action cancel, Action<int> side, Action<bool> enter) {
+  [StructLayout(LayoutKind.Sequential)] struct Spot { public int X, Y; }
+  [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(Spot at);
+
+  public KeyHook(Action down, Action<long> up, Action cancel, Action<int> side, Action<bool> enter, Action write) {
     var since = new Stopwatch();
     proc = (int code, IntPtr message, ref Key key) => {
-      if (code < 0) return CallNextHookEx(IntPtr.Zero, code, message, ref key);
+      if (code < 0 || key.Extra == Again) return CallNextHookEx(IntPtr.Zero, code, message, ref key);
       if ((key.Flags & 0x10) != 0 && key.Code != Mask) Mark();
       var pressed = (int)message == 0x100 || (int)message == 0x104;
       if (Capture != null) { Take(key.Code, pressed); return (IntPtr)1; }
@@ -1235,6 +1297,8 @@ class KeyHook {
       }
       if (key.Code == Escape && pressed && (held || Waiting)) { cancel(); return (IntPtr)1; }
       if (held && (key.Code == 0x25 || key.Code == 0x27)) { if (pressed) side(key.Code == 0x27 ? 1 : -1); return (IntPtr)1; }
+      var open = catching;
+      if (Catch(ref key, pressed)) { if (!open) write(); return (IntPtr)1; }
       if (key.Code == 0x0D && (key.Flags & 0x10) == 0) {
         if (eating) { eating = pressed; if (!pressed) enter(false); return (IntPtr)1; }
         if (pressed && Volatile.Read(ref answer) != null && Idle && Pressed() == 0 && !Own()) { eating = true; enter(true); return (IntPtr)1; }
@@ -1245,6 +1309,11 @@ class KeyHook {
     // 마우스 신호는 x, y, 단추, 표식 순서라서 넷째 칸이 표식이다.
     mouse = (int code, IntPtr message, ref Key at) => {
       if (code >= 0 && (at.Time & 1) != 0) Mark();
+      if (code >= 0 && offered && ((int)message == 0x201 || (int)message == 0x204)) {
+        int owner;
+        GetWindowThreadProcessId(WindowFromPoint(new Spot { X = at.Code, Y = at.Scan }), out owner);
+        if (owner != self) Decline();
+      }
       return CallNextHookEx(IntPtr.Zero, code, message, ref at);
     };
     new Thread(() => {

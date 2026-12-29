@@ -29,6 +29,8 @@ static class Settings {
   public static string Mode { get { var mode = Get("mode"); return mode != "" ? mode : Core.TernPath != null ? "tern" : Local.Find("omp") == null && Local.Find("claude") != null ? "claude" : "omp"; } }
   public static bool Direct { get { return Mode != "tern"; } }
   public static string Home { get { return Get("home", "voicekey"); } }
+  // 아무것도 고르지 않았을 때 말을 받는 에이전트의 이름. 비어 있으면 새로 연다.
+  public static string Ask { get { return Direct ? "" : Get("ask"); } }
   public static string Folder { get { return Get("folder", Profile); } }
   public static string Language { get { return Get("language", "ko"); } }
   // API 키는 이 Windows 계정만 풀 수 있게 잠가 둔다.
@@ -139,7 +141,7 @@ static class Shortcut {
 class Setup : Float {
   readonly WrapPanel keys = new WrapPanel();
   readonly TextBlock about = Lines("", 14, Dim, 3), problem = Lines("", 14, Signal, 3);
-  readonly TextBox server = Box(), model = Box(), preview = Box(), language = Box(), home = Box(), folder = Box();
+  readonly TextBox server = Box(), model = Box(), preview = Box(), language = Box(), home = Box(), folder = Box(), ask = Box();
   readonly PasswordBox secret = new PasswordBox { FontSize = 16, Foreground = Fore, CaretBrush = Fore, Background = Brushes.Transparent, BorderBrush = Gray, BorderThickness = new Thickness(0, 0, 0, 1), Padding = new Thickness(0, 3, 0, 3) };
   readonly CheckBox login = new CheckBox { Content = "로그인하면 자동으로 켜기", FontSize = 16, Foreground = Fore, Margin = new Thickness(0, 20, 0, 0) };
   readonly CheckBox sound = new CheckBox { Content = "효과음 내기", FontSize = 16, Foreground = Fore, Margin = new Thickness(0, 8, 0, 0) };
@@ -168,6 +170,7 @@ class Setup : Float {
     Add(all, "새 에이전트의 작업 폴더", folder);
     var session = new StackPanel();
     Add(session, "새 에이전트를 열 Tern 세션 이름", home);
+    Add(session, "기본으로 질문할 에이전트 (Tern 탭 이름. 비우면 매번 고른 곳으로)", ask);
     all.Children.Add(session);
     tern.Checked += delegate { session.Visibility = Visibility.Visible; Appear(session, 0, -8); Missing(); };
     foreach (var choice in new[] { direct, claude }) choice.Checked += delegate { session.Visibility = Visibility.Collapsed; Missing(); };
@@ -229,7 +232,7 @@ class Setup : Float {
     picked.Clear(); picked.AddRange(Shortcut.Saved);
     Keys();
     server.Text = Settings.Get("server"); secret.Password = Settings.Secret; model.Text = Settings.Get("model"); preview.Text = Settings.Get("preview"); language.Text = Settings.Language;
-    home.Text = Settings.Home; folder.Text = Settings.Folder;
+    home.Text = Settings.Home; ask.Text = Settings.Get("ask"); folder.Text = Settings.Folder;
     login.IsChecked = Settings.First || Settings.AtLogin;
     sound.IsChecked = Settings.Get("sound") != "off";
     List(mic, true); List(speaker, false);
@@ -275,7 +278,8 @@ class Setup : Float {
     var name = home.Text.Trim(); var place = Environment.ExpandEnvironmentVariables(folder.Text.Trim().Trim('"'));
     Uri address;
     if (server.Text.Trim() != "" && !(Uri.TryCreate(server.Text.Trim(), UriKind.Absolute, out address) && address.Scheme.StartsWith("http"))) { problem.Text = "받아쓰기 서버 주소는 http:// 나 https:// 로 시작해야 합니다."; return; }
-    if (name.IndexOfAny("\"\\/:\t".ToCharArray()) >= 0 || name.StartsWith("-")) { problem.Text = "세션 이름에 쓸 수 없는 글자가 있습니다."; return; }
+    var first = ask.Text.Trim();
+    if ((name + first).IndexOfAny("\"\\/:\t".ToCharArray()) >= 0 || name.StartsWith("-") || first.StartsWith("-")) { problem.Text = "세션이나 에이전트 이름에 쓸 수 없는 글자가 있습니다."; return; }
     if (place != "" && !Directory.Exists(place)) { problem.Text = "작업 폴더가 없습니다: " + place; return; }
     Shortcut.Saved = picked.ToArray();
     Settings.Put("server", server.Text.Trim()); Settings.Secret = secret.Password.Trim(); Settings.Put("model", model.Text.Trim()); Settings.Put("preview", preview.Text.Trim()); Settings.Put("language", language.Text.Trim());
@@ -284,7 +288,7 @@ class Setup : Float {
     Keep(mic, true); Keep(speaker, false);
     Settings.Put("solid", ((int)solid.Value).ToString());
     Settings.Put("fold", ((int)rest.Value).ToString());
-    Settings.Put("home", name); Settings.Put("folder", place);
+    Settings.Put("home", name); Settings.Put("ask", first); Settings.Put("folder", place);
     try { Settings.Save(); Settings.AtLogin = login.IsChecked == true; }
     catch (Exception error) { problem.Text = "저장하지 못했습니다: " + error.Message; return; }
     KeyHook.Use(Shortcut.Saved);
