@@ -139,25 +139,22 @@ class Float : Window {
     Left = to.Left; Top = to.Top; Width = to.Width; Height = to.Height;
   }
   // 떠 있는 동안 마우스가 다른 화면으로 가면 따라간다. 끌거나 글을 고르는 중에는 기다린다.
-  // 창의 자리와 크기는 하나씩 바뀌고 그림은 그보다 늦게 따라와서, 보이는 채로 옮기면 엉뚱한 자리에 잠깐 보인다. 그래서 흐려져 사라진 뒤에 옮긴다.
+  // 창의 자리와 크기는 하나씩 바뀌고 그림은 그보다 늦게 따라와서, 보이는 채로 옮기면 엉뚱한 자리에 잠깐 보인다. 그래서 옮기는 동안 화면에서 가린다. 크기를 바꾸면 새 그림이 다 그려진 뒤에 돌아온다.
   protected void Chase(bool whole, Action moved) {
-    var moving = false;
     var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(200) };
-    timer.Tick += async delegate {
-      if (moving || Mouse.Captured != null) return;
+    timer.Tick += delegate {
+      if (Mouse.Captured != null) return;
       var to = Space(whole);
       if (Math.Abs(to.Left - Left) + Math.Abs(to.Top - Top) + Math.Abs(to.Width - Width) + Math.Abs(to.Height - Height) < 1) return;
-      moving = true;
-      var view = (UIElement)Content;
-      Glide(view, OpacityProperty, view.Opacity, 0, Quick);
-      await Task.Delay(Quick + 60); // 사라진 그림이 화면에 나갈 때까지
+      Cloak(1);
       Fit(whole);
       moved();
-      Glide(view, OpacityProperty, 0, 1, Smooth);
-      moving = false;
+      Cloak(0);
     };
     IsVisibleChanged += delegate { timer.IsEnabled = IsVisible; };
   }
+  [DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(IntPtr window, int what, ref int value, int size);
+  void Cloak(int on) { DwmSetWindowAttribute(new WindowInteropHelper(this).Handle, 13, ref on, 4); } // DWMWA_CLOAK. 숨겨도 키보드는 그대로 받는다
 
   [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr window);
   [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
