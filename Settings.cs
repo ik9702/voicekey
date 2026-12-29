@@ -145,6 +145,7 @@ class Setup : Float {
   readonly CheckBox sound = new CheckBox { Content = "효과음 내기", FontSize = 16, Foreground = Fore, Margin = new Thickness(0, 8, 0, 0) };
   readonly ComboBox mic = new ComboBox { FontSize = 15, Padding = new Thickness(8, 5, 8, 5) }, speaker = new ComboBox { FontSize = 15, Padding = new Thickness(8, 5, 8, 5) };
   readonly RadioButton tern = Choice("Tern에서 도는 에이전트에게 보내기"), direct = Choice("Tern 없이 omp를 직접 실행하기"), claude = Choice("Tern 없이 Claude Code를 직접 실행하기");
+  readonly System.Windows.Controls.Slider rest = new System.Windows.Controls.Slider { Minimum = 3, Maximum = 60, TickFrequency = 1, IsSnapToTickEnabled = true, SmallChange = 1, LargeChange = 5, Margin = new Thickness(0, 6, 0, 8) };
   readonly System.Windows.Controls.Slider solid = new System.Windows.Controls.Slider { Minimum = 20, Maximum = 100, TickFrequency = 5, IsSnapToTickEnabled = true, SmallChange = 5, LargeChange = 10, Margin = new Thickness(0, 6, 0, 8) };
   readonly List<int> picked = new List<int>();
   public event Action Saved;
@@ -179,6 +180,11 @@ class Setup : Float {
     var sample = Strip(Ink, 17, 9, Text("자막이 이렇게 보입니다", 20, Fore, true));
     sample.HorizontalAlignment = HorizontalAlignment.Center;
     all.Children.Add(new Border { Background = new LinearGradientBrush(Colors.White, Color.FromRgb(0x3B, 0x7D, 0xB8), 0), Padding = new Thickness(0, 14, 0, 14), Child = sample }); // 밝은 화면 위에서 읽히는지 볼 수 있게
+    var length = Text("", 13, Dim);
+    rest.ValueChanged += delegate { length.Text = "새 소식이 없으면 " + (int)rest.Value + "초 뒤에 이름만 남기고 접기"; };
+    System.Windows.Automation.AutomationProperties.SetName(rest, "접기까지 기다리는 시간");
+    all.Children.Add(Gap(length, 0, 14));
+    all.Children.Add(rest);
     all.Children.Add(Gap(Text("소리", 17, Fore, true), 0, 22));
     Add(all, "마이크", mic); Add(all, "효과음을 낼 스피커", speaker);
     all.Children.Add(Gap(Lines("고른 장치가 연결돼 있지 않으면 Windows 기본 장치를 씁니다.", 14, Dim, 2), 0, 4));
@@ -228,6 +234,7 @@ class Setup : Float {
     sound.IsChecked = Settings.Get("sound") != "off";
     List(mic, true); List(speaker, false);
     solid.Value = Solid;
+    rest.Value = Card.Rest;
     (Settings.Mode == "tern" ? tern : Settings.Mode == "claude" ? claude : direct).IsChecked = true;
     Missing();
     Take();
@@ -274,6 +281,7 @@ class Setup : Float {
     Settings.Put("sound", sound.IsChecked == true ? "on" : "off");
     Keep(mic, true); Keep(speaker, false);
     Settings.Put("solid", ((int)solid.Value).ToString());
+    Settings.Put("fold", ((int)rest.Value).ToString());
     Settings.Put("home", name); Settings.Put("folder", place);
     try { Settings.Save(); Settings.AtLogin = login.IsChecked == true; }
     catch (Exception error) { problem.Text = "저장하지 못했습니다: " + error.Message; return; }

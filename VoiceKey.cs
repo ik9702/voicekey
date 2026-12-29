@@ -598,13 +598,14 @@ class Card {
   public bool Telling { get { return Follower != null && (DateTime.UtcNow - Told).TotalSeconds < 5; } }
   public bool Said; // 마지막으로 그릴 때 내가 한 말이 보였나
   string seen;
-  // 같은 글이 30초 넘게 떠 있으면 이름만 남기고 접는다.
+  // 같은 글이 이만큼(초) 넘게 떠 있으면 이름만 남기고 접는다.
+  public static int Rest { get { return int.Parse(Settings.Get("fold", "10")); } }
   public bool Stale {
     get {
       if (Follower == null) return false;
       var text = Look == Look.Done ? answer : Now;
       if (text != seen) { seen = text; Since = DateTime.UtcNow; }
-      return (DateTime.UtcNow - Since).TotalSeconds > 30;
+      return (DateTime.UtcNow - Since).TotalSeconds > Rest;
     }
   }
   readonly Stopwatch clock = Stopwatch.StartNew();
@@ -691,6 +692,7 @@ class App : Form {
   Card card; // 지금 말하고 있는 카드
   readonly System.Windows.Forms.Timer hold = new System.Windows.Forms.Timer { Interval = TapMs };
   bool recording;
+  bool joining; // 입력창에 쓰던 글이 있어서, 말한 것을 보내지 않고 그 뒤에 붙인다
   TaskCompletionSource<bool> waiting; // 보내기 직전인 말을 취소하는 스위치
 
   public App(string testWav) {
@@ -772,6 +774,7 @@ class App : Form {
   // 말머리가 잘리지 않게 누르자마자 녹음하고, 짧게 누른 것이었으면 버린다.
   void Down() {
     card = null;
+    joining = false;
     try {
       mciSendString("close voicekey", null, 0, IntPtr.Zero);
       Mci("open new type waveaudio alias voicekey");
@@ -789,11 +792,12 @@ class App : Form {
     hold.Stop();
     Board.One.Reveal();
     var answering = slider.IsVisible ? slider.Target : Board.One.Reading;
-    slider.Shut();
+    joining = slider.IsVisible && slider.Writing;
+    if (!joining) slider.Shut();
     meter = Microphone();
     var target = prompt.Writing ? prompt.Target : answering ?? Core.Target(); // 답변이 떠 있으면 그 답변에 이어 말하는 것이다
     if (prompt.IsVisible) { Board.One.Topmost = false; Board.One.Topmost = true; } // 질문 창 위로 올린다
-    var mine = card = new Card(Look.Listen, target == null ? Slider.NewName : target[1], "듣는 중", "키를 떼면 보내기  ·  Esc 취소", 0) { Target = target };
+    var mine = card = new Card(Look.Listen, target == null ? Slider.NewName : target[1], "듣는 중", joining ? "키를 떼면 쓰던 글에 이어 쓰기  ·  Esc 취소" : "키를 떼면 보내기  ·  Esc 취소", 0) { Target = target };
     mine.Closed += delegate { if (recording && card == mine) Discard(); }; // × 로 닫아도 취소
     Preload(); // ← → 로 고를 목록
     Sound.Play("start");
@@ -803,7 +807,7 @@ class App : Form {
   void Aim(int step) {
     if (!recording || card == null) return;
     var next = slider.Beside(card.Target, step);
-    Core.Choose(next);
+    if (joining) slider.Pick(next); else Core.Choose(next);
     card.Target = next == null ? null : new[] { next.Id.ToString(), next.Session };
     card.Session = next == null ? Slider.NewName : next.Session;
     Board.One.Changed(card);
@@ -846,6 +850,7 @@ class App : Form {
   async void Finish(bool send) {
     var text = "";
     var mine = card;
+    var join = joining;
     if (mine == null) {
       var target = Core.Target();
       mine = new Card(Look.Work, target == null ? Slider.NewName : target[1], "", "", 0) { Target = target };
@@ -861,6 +866,12 @@ class App : Form {
       mine.Set(Look.Work, "받아쓰는 중…", "", 0);
       text = await Core.Transcribe(wav);
       if (text == "") { mine.Set(Look.Error, "들린 말이 없습니다", "", 2000); return; }
+      if (join && !mine.Gone) {
+        slider.Draft(text);
+        if (slider.IsVisible) mine.Close();
+        else mine.Set(Look.Error, "쓰던 글에 이어 썼습니다", "키를 짧게 누르면 이어서 쓸 수 있습니다.", 3000); // 받아쓰는 사이에 입력창을 닫았다
+        return;
+      }
       if (!send) throw new Exception("3분이 넘어 보내지 않았습니다");
       if (mine.Gone) return;
       if (prompt.Writing && mine.Target != null && mine.Target[0] == prompt.Target[0]) { mine.Close(); prompt.Draft(text); return; }

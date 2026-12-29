@@ -830,8 +830,10 @@ class Slider : Float {
     var index = Core.Opens(target) ? -1 : items.FindIndex(a => a != null && a.Id.ToString() == target[0]);
     return index < 0 ? items.FindIndex(a => a != null && a.Session == target[1]) : index;
   }
+  public bool Writing { get { return box.Text.Trim() != ""; } }
   public void Draft(string text) {
-    box.Text = (box.Text + " " + text).Trim();
+    if (box.IsKeyboardFocusWithin) { Keyboard.ClearFocus(); box.Focus(); } // 짜 맞추던 한글을 먼저 끝낸다
+    box.Text = (box.Text.TrimEnd() + " " + text).Trim();
     box.CaretIndex = box.Text.Length;
   }
   public void Fill(List<Agent> next) {
@@ -858,6 +860,7 @@ class Slider : Float {
     about.Foreground = box.CaretBrush = Hue(at < 0 || items[at] == null ? "" : items[at].Session);
     about.Text = at < 0 ? "← → 로 고르세요" : items[at] == null ? (Settings.Direct ? "" : Core.Home + " 세션에 ") + "새 에이전트를 엽니다" : items[at].Title;
   }
+  public void Pick(Agent agent) { Pick(items.IndexOf(agent)); }
   void Pick(int index) {
     at = index;
     reply = null;
