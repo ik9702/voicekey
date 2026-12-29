@@ -72,10 +72,10 @@ class Float : Window {
     if (done != null) move.Completed += delegate { done(); };
     ((IAnimatable)item).BeginAnimation(what, move);
   }
-  protected static void Reveal(UIElement item, Rect from, Rect to, Action done) {
+  protected static void Reveal(UIElement item, Rect from, Rect to, Action done, int wait = 0) {
     var clip = new RectangleGeometry(from);
     item.Clip = clip;
-    var move = new RectAnimation(from, to, TimeSpan.FromMilliseconds(Smooth)) { EasingFunction = Ease };
+    var move = new RectAnimation(from, to, TimeSpan.FromMilliseconds(Smooth)) { EasingFunction = Ease, BeginTime = TimeSpan.FromMilliseconds(wait) };
     move.Completed += delegate { if (item.Clip == clip) done(); };
     clip.BeginAnimation(RectangleGeometry.RectProperty, move);
   }
@@ -769,8 +769,8 @@ class Board : Float {
     if (to.Length > 0.5) Slide(item, new Vector(), to);
     Glide(item, OpacityProperty, old.Opacity, 0, Quick, () => ghosts.Children.Remove(item));
   }
-  // 이름표를 기준으로 옛 모습에서 새 모습으로 이어 준다
-  void Morph(Seen old, Card card, FrameworkElement item) {
+  // 이름표를 기준으로 옛 모습에서 새 모습으로 이어 준다. 답은 이름표가 위로 다 올라간 뒤에 펼친다. climb: 자막 전체가 올라가는 만큼
+  void Morph(Seen old, Card card, FrameworkElement item, double climb) {
     var label = Label(item);
     var size = new Rect(item.RenderSize);
     var by = old.At + new Vector(0, old.Label) - ((Point)VisualTreeHelper.GetOffset(item) + new Vector(0, label));
@@ -778,7 +778,7 @@ class Board : Float {
     if (old.Opacity < 1) Glide(item, OpacityProperty, old.Opacity, 1, Quick);
     var open = Rect.Intersect(Rect.Offset(old.Open, 0, label - old.Label), size);
     if (open.IsEmpty) open = new Rect(0, label, size.Width, 0);
-    if (open.Width < size.Width - 2 || open.Height < size.Height - 2) Reveal(item, open, size, () => item.Clip = null);
+    if (open.Width < size.Width - 2 || open.Height < size.Height - 2) Reveal(item, open, size, () => item.Clip = null, climb + by.Y > 20 ? Smooth : 0);
     if (old.Shape != card.Shape && old.Opacity > 0.1) Haunt(old, -by);
   }
   Point Spot(UIElement dot) { return dot.TranslatePoint(new Point(), all); }
@@ -794,6 +794,7 @@ class Board : Float {
     Reveal(item, new Rect(0, label, 40, Math.Min(40, item.ActualHeight)), new Rect(item.RenderSize), () => item.Clip = null);
   }
   bool empty; // 보여 줄 것이 없다
+  Card raised; // 답을 펼치느라 맨 위로 올린 카드
   void Darken(bool on) {
     if (dim == on) return;
     dim = on;
@@ -832,6 +833,10 @@ class Board : Float {
     var more = false;
     var brief = open && !selected.Full ? Brief(selected.Follower.Answer, out more) : null;
     var full = open && brief == null;
+    // 펼친 답은 언제나 원래 자리의 맨 위에 둔다. 옮겨 둔 자막도 제자리로 돌리고, 그 뒤에 다시 옮기는 것은 그대로 둔다.
+    if (open) shown = shown.OrderBy(c => c != selected).ToArray();
+    if (open && raised != selected) moved = new Vector();
+    raised = open ? selected : null;
     if (full || peek != null && (!shown.Contains(peek) || Words(peek) == null)) peek = null;
     var cut = false;
     var glance = peek == null || peek.Look == Look.Work ? null : Brief(peek.Follower.Answer, out cut);
@@ -843,9 +848,10 @@ class Board : Float {
     reset.Visibility = !dark && moved.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
     // 마우스를 올려 펼친 답은 옮기지 않는다. 마우스 밑에서 벗어나면 도로 접힌다.
     var place = full ? new Vector() : moved;
+    var climb = open ? shift.Y - place.Y : 0;
     if (place != put) Place(place, true);
     var next = Next(selected);
-    // 뜬 순서대로 쌓아서, 새 알림은 이미 있던 것 아래에 붙는다.
+    // 나머지는 뜬 순서대로 쌓아서, 새 알림은 이미 있던 것 아래에 붙는다.
     var kept = new List<Tuple<Seen, Card>>();
     foreach (var card in shown) {
       UIElement item;
@@ -869,7 +875,7 @@ class Board : Float {
     UpdateLayout(); // 새 자리를 알아야 옛 자리에서 이어 갈 수 있다
     foreach (var pair in kept) {
       var item = (FrameworkElement)drawn[pair.Item2];
-      if (pair.Item1 != null) Morph(pair.Item1, pair.Item2, item);
+      if (pair.Item1 != null) Morph(pair.Item1, pair.Item2, item, climb);
       else Launch(spots.First(s => s.Key.Session == pair.Item2.Session).Value, pair.Item2, item);
     }
     foreach (var card in small) {
