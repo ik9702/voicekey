@@ -177,7 +177,9 @@ class Prompt : Float {
   public event Action<Question, string, bool> Answered; // 질문, 답, 승인 여부
   static readonly List<Question> queue = new List<Question>();
   public static bool Asks(string session) { return queue.Any(q => q.Session == session); }
-  readonly Dictionary<long, string> states = new Dictionary<long, string>();
+  static readonly Dictionary<long, string> states = new Dictionary<long, string>();
+  // Tern이 알려 준 상태: working, waiting_input, idle, exited. 모르면 빈 글
+  public static string State(long pane) { string state; return states.TryGetValue(pane, out state) ? state : ""; }
   readonly ScrollViewer view = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Hidden, Focusable = false, VerticalAlignment = VerticalAlignment.Center };
   readonly List<Tuple<Item, Border, TextBox>> rows = new List<Tuple<Item, Border, TextBox>>();
   Question now;
@@ -195,7 +197,7 @@ class Prompt : Float {
     Local.Asked += question => Dispatcher.BeginInvoke((Action)(() => Ask(question)));
     Local.Dropped += id => Dispatcher.BeginInvoke((Action)(() => {
       queue.RemoveAll(q => q.Id == id);
-      if (now != null && now.Id == id) { Shut(); Next(); }
+      if (now != null && now.Id == id) { Shut(); if (!Calm.On) Next(); }
     }));
   }
   public bool Waiting { get { return queue.Count > 0; } }
@@ -229,7 +231,7 @@ class Prompt : Float {
     if (state == "working" && old != state) Board.One.Attend(pane, () => states[pane] == "working");
     if (state != "waiting_input") {
       queue.RemoveAll(q => q.Pane == pane);
-      if (now != null && now.Pane == pane) { Shut(); Next(); }
+      if (now != null && now.Pane == pane) { Shut(); if (!Calm.On) Next(); }
       return;
     }
     Question question = null;
@@ -247,7 +249,12 @@ class Prompt : Float {
   void Ask(Question question) {
     queue.Add(question);
     Sound.Play("ask");
-    if (!IsVisible) Open();
+    if (!IsVisible && !Calm.On) Open();
+  }
+  // 방해금지를 켜면 떠 있던 질문을 치우고, 끄면 밀린 질문을 띄운다
+  public void Hush() {
+    if (Calm.On) { if (now != null) Shut(); }
+    else if (!IsVisible) Next();
   }
   void Next() { if (queue.Count > 0) Open(); }
 
@@ -329,7 +336,7 @@ class Prompt : Float {
       var here = i == at;
       if (item.Kind == Kind.Box) { rows[i].Item2.Background = Ink; rows[i].Item2.BorderBrush = here ? Hue(now.Session) : Gray; rows[i].Item2.BorderThickness = new Thickness(0, 0, 0, 2); continue; }
       var words = (TextBlock)rows[i].Item2.Child;
-      rows[i].Item2.Background = here ? Hue(now.Session) : Ink;
+      Tint(rows[i].Item2, here ? Hue(now.Session) : Ink);
       words.Foreground = here ? Dark : Fore;
       words.FontWeight = here || item.On ? FontWeights.Bold : FontWeights.Normal;
       words.Text = (now.Approval ? "" : item.Kind == Kind.Radio ? (item.On ? "●  " : "○  ") : item.On ? "☑  " : "☐  ") + item.Text;
@@ -382,7 +389,7 @@ class Prompt : Float {
     if (now.Agent != null) return;
     var pane = now.Pane;
     now = null;
-    Hide();
+    Leave();
     try { await Core.Visit(pane); } catch (Exception error) { new Card(Look.Error, "", error.Message, "", 6000); }
   }
 }

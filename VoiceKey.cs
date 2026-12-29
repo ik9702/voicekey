@@ -306,9 +306,14 @@ class Follower {
   public string[] Steps = new string[0]; // 에이전트가 일하면서 적은 설명의 마지막 네 개. 끝이 지금 하는 일이다.
   public string Report; // 이번에 일하면서 한 말 전부. 답하면 비운다.
   public bool Working = true, Ended;
+  public bool Waits; // 뒤에서 도는 작업이나 하위 에이전트가 끝나기를 기다린다
+  public Follower[] Helpers = new Follower[0]; // 지금 일하고 있는 하위 에이전트
+  readonly Dictionary<string, Follower> under = new Dictionary<string, Follower>();
   public string Suggest; // 이 답변에 이어 할 만한 말
   string turn; // 마지막 답변의 ID
   DateTime until;
+  // 지금 하는 일. 에이전트가 적은 설명이 없으면 쓰고 있는 도구의 제목
+  public string Now { get { return Steps.Length > 0 && !Status.StartsWith("질문") ? Steps.Last() : Status != "" ? Status : "생각 중…"; } }
   public bool Found { get { return file != null; } }
   public DateTime Finished { get { return Sent + Took; } }
   public TimeSpan Took { get { return (Working ? DateTime.UtcNow : finished) - Sent; } }
@@ -378,6 +383,26 @@ class Follower {
   // 추천은 답변보다 몇 초 늦게 적힌다. 안 나올 때도 있으니 1분만 찾는다.
   public void Advise() { if (turn != null && Suggest == null && DateTime.UtcNow < until) Suggest = Offer.Find(file, turn); }
   public void Poll() {
+    Read();
+    if (file != null) Helpers = Ended ? new Follower[0] : Gather().ToArray();
+  }
+  // omp의 하위 에이전트는 기록과 이름이 같은 폴더에 제 기록을 남긴다. 20분 넘게 조용하면 갑자기 꺼진 것이다.
+  List<Follower> Gather() {
+    var busy = new List<Follower>();
+    var folder = new DirectoryInfo(file.Substring(0, file.Length - ".jsonl".Length));
+    if (!folder.Exists) return busy;
+    foreach (var info in folder.GetFiles("*.jsonl")) {
+      if (info.Name == "changes.jsonl" || info.Name.StartsWith("__") || (DateTime.UtcNow - info.LastWriteTimeUtc).TotalMinutes > 20) continue;
+      Follower one;
+      try {
+        if (under.TryGetValue(info.Name, out one) && one != null && !one.Ended) one.Poll();
+        else one = under[info.Name] = Join(Path.GetFileNameWithoutExtension(info.Name), info.FullName);
+      } catch (ArgumentException) { continue; }
+      if (one != null && one.Working) busy.Add(one);
+    }
+    return busy;
+  }
+  void Read() {
     foreach (var path in file != null ? new[] { file } : Files().ToArray()) {
       bool anew;
       var lines = Added(read, path, out anew);
@@ -425,12 +450,15 @@ class Follower {
   void Take(Json entry) {
     if (Get(entry, "type") == "custom") {
       var data = entry.ContainsKey("data") ? entry["data"] as Json : null;
-      if (Get(entry, "customType") == "tool_execution_start" && data != null)
+      if (Get(entry, "customType") == "tool_execution_start" && data != null) {
         Status = Get(data, "toolName") == "ask" ? "질문에 답을 기다리는 중" : Get(data, "intent");
+        Waits = Get(data, "toolName") == "wait";
+      }
       if (Get(entry, "customType") == "session_exit" && Working) { Working = false; finished = Time(entry); Answer = "세션이 종료됐습니다."; }
     }
     if (Get(entry, "type") != "message") return;
     turn = Suggest = null;
+    Waits = false;
     if (IsUser(entry)) { Ended = !Working; return; } // 답이 끝난 뒤의 새 말은 이 카드의 일이 아니다
     var message = (Json)entry["message"];
     Status = "";
@@ -486,7 +514,7 @@ static class Offer {
 // 지금 마우스나 키보드를 쓰는 에이전트를 작업 기록에서 찾는다. 입력 신호에는 만든 프로그램이 적혀 있지 않아서, 그것만으로는 원격 제어나 마우스 유틸리티와 구분할 수 없다.
 class Hands {
   const int Tail = 2 << 20; // 처음 보는 기록은 끝의 이만큼만 읽는다
-  static readonly Regex Uses = new Regex(@"\bcomputer\s*\.|\btakeover\b|SendInput|mouse_event|keybd_event|SetCursorPos|pyautogui|pynput|SendKeys");
+  public static readonly Regex Uses = new Regex(@"\bcomputer\s*\.|\btakeover\b|SendInput|mouse_event|keybd_event|SetCursorPos|pyautogui|pynput|SendKeys");
   static readonly Dictionary<string, long> read = new Dictionary<string, long>();
   static readonly Dictionary<string, Hands> all = new Dictionary<string, Hands>();
   readonly HashSet<string> open = new HashSet<string>(); // 아직 끝나지 않은 조작 명령
@@ -551,7 +579,7 @@ static class Sound {
   static readonly Dictionary<string, byte[]> all = new[] { "start", "sent", "done", "ask" }.ToDictionary(n => n, n => {
     using (var file = typeof(Sound).Assembly.GetManifestResourceStream(n + ".wav")) return new BinaryReader(file).ReadBytes((int)file.Length);
   });
-  public static void Play(string name) { if (!Hush && Settings.Get("sound") != "off") Task.Run(() => Out(all[name])); }
+  public static void Play(string name) { if (!Hush && !Calm.On && Settings.Get("sound") != "off") Task.Run(() => Out(all[name])); }
 
   [StructLayout(LayoutKind.Sequential)] struct Block { public IntPtr Data; public int Length, Recorded; public IntPtr User; public int Flags, Loops; public IntPtr Next, Reserved; }
   [DllImport("winmm.dll")] static extern int waveOutOpen(out IntPtr output, int device, byte[] format, IntPtr callback, IntPtr instance, int flags);
@@ -581,6 +609,60 @@ static class Sound {
   }
 }
 
+// 방해금지. 켜 둔 동안에는 소리도 화면 표시도 없고, 에이전트는 일은 하되 이 컴퓨터의 마우스와 키보드를 쓸 수 없다. 켜져 있으면 표시 파일이 있고, omp의 컴퓨터 유즈를 여기서 껐으면 그 안에 적어 둔다.
+static class Calm {
+  static readonly string Flag = Path.Combine(Application.StartupPath, "quiet.txt");
+  static readonly string Agent = Path.GetDirectoryName(Follower.Roots[0]);
+  public static bool On { get; private set; }
+  static Calm() { On = File.Exists(Flag); }
+
+  static string Omp(string args) {
+    var start = new ProcessStartInfo(Local.Find("omp"), args) { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true, WorkingDirectory = Path.GetDirectoryName(Agent) };
+    using (var process = Process.Start(start)) {
+      var error = process.StandardError.ReadToEndAsync();
+      var output = process.StandardOutput.ReadToEnd();
+      process.WaitForExit();
+      if (process.ExitCode != 0) throw new Exception(error.Result.Trim());
+      return output.Trim();
+    }
+  }
+  const string Switch = "computer.enabled";
+  // omp는 설정이 바뀌는 것을 지켜보고 있어서, 이미 일하던 에이전트도 바로 컴퓨터 유즈를 잃는다.
+  public static void Set(bool on) {
+    var omp = Local.Find("omp") != null && Directory.Exists(Agent);
+    if (on) {
+      if (!On) File.WriteAllText(Flag, "");
+      On = true; // 아래가 실패해도 조용히는 한다
+      if (!omp) return;
+      Prepare();
+      if (Omp("config get " + Switch) != "true") return;
+      File.WriteAllText(Flag, Switch);
+      Omp("config set " + Switch + " false");
+      if (Omp("config get " + Switch) != "false") throw new Exception("omp의 컴퓨터 유즈가 꺼지지 않았습니다");
+      return;
+    }
+    if (omp && On && File.ReadAllText(Flag) == Switch) Omp("config set " + Switch + " true");
+    File.Delete(Flag);
+    On = false;
+  }
+  // 컴퓨터 유즈가 없으면 스크립트로 마우스를 움직이려는 에이전트가 있다. 그런 명령은 실행하기 전에 막는다. omp는 확장을 시작할 때 읽으므로, 방해금지를 켜기 전에 미리 놓아둔다.
+  public static void Prepare() {
+    if (!Directory.Exists(Agent)) return;
+    var file = Path.Combine(Directory.CreateDirectory(Path.Combine(Agent, "extensions")).FullName, "voicekey-quiet.js");
+    var text = "// VoiceKey의 방해금지 모드가 켜져 있는 동안 마우스와 키보드를 움직이는 명령을 막는다. VoiceKey가 만든 파일이다.\n" +
+      "import { existsSync } from \"node:fs\";\n" +
+      "const flag = " + Core.Dump(Flag) + ";\n" +
+      "const uses = new RegExp(" + Core.Dump(Hands.Uses.ToString()) + ", \"i\");\n" +
+      "export default function (pi) {\n" +
+      "  pi.on(\"tool_call\", event => {\n" +
+      "    if (/^(bash|eval)$/.test(event.toolName) && uses.test(JSON.stringify(event.input)) && existsSync(flag))\n" +
+      "      return { block: true, reason: \"사용자가 방해금지 모드를 켜 두어서 마우스와 키보드를 쓸 수 없습니다. 다른 방법으로도 시도하지 말고, 화면 조작이 필요 없는 일만 계속하세요. 꼭 필요하면 나중에 하겠다고 알리세요.\" };\n" +
+      "  });\n" +
+      "}\n";
+    if (!File.Exists(file) || File.ReadAllText(file) != text) File.WriteAllText(file, text);
+  }
+}
+
 enum Look { Listen, Wait, Work, Done, Error }
 
 // 말 한 번에 하나. 듣는 중 → 받아쓰는 중 → 보내기 직전 → 생각 중 → 답변을 거친다.
@@ -593,31 +675,25 @@ class Card {
   public bool Unread, Gone, Full; // Full: 말풍선을 눌러 답 전체를 펼쳤다
   public event Action Closed;
   public DateTime Since = DateTime.UtcNow; // 지금 글이 뜬 때
-  public bool Drawn; // 마지막으로 그릴 때 접혀 있었나
+  public bool Drawn; // 마지막으로 그릴 때 동그라미였나
   public DateTime Told; // 내가 한 말을 보여 주기 시작한 때. 보냈을 때와 카드를 눌러 펼쳤을 때 5초만 보인다.
   public bool Telling { get { return Follower != null && (DateTime.UtcNow - Told).TotalSeconds < 5; } }
   public bool Said; // 마지막으로 그릴 때 내가 한 말이 보였나
-  public bool Shrunk; // 마지막으로 그릴 때 이름만 남겼나
-  string seen;
-  // 같은 글이 이만큼(초) 넘게 떠 있으면 이름만 남기고 접는다.
+  public string Shape, Shown; // 마지막으로 그린 모양과 하던 일. 바뀌면 움직임으로 이어 준다.
+  // 이만큼(초) 넘게 떠 있으면 화면 위 가운데의 동그라미로 간다. 일하는 동안에는 하는 일이 바뀌어도 동그라미 그대로고, 답이 나와야 돌아온다.
   public static int Rest { get { return int.Parse(Settings.Get("fold", "10")); } }
-  public bool Stale {
-    get {
-      if (Follower == null) return false;
-      var text = Look == Look.Done ? answer : Now;
-      if (text != seen) { seen = text; Since = DateTime.UtcNow; }
-      return (DateTime.UtcNow - Since).TotalSeconds > Rest;
-    }
-  }
+  public double Age { get { return (DateTime.UtcNow - Since).TotalSeconds; } }
   readonly Stopwatch clock = Stopwatch.StartNew();
   int life; // 이만큼(ms) 지나면 스스로 닫힌다. 0이면 남는다.
   string answer, suggest;
   string[] steps;
+  string helpers = "";
   bool polling;
+  readonly bool aside;
 
-  // aside: 보던 카드를 그대로 두고 옆에 붙는다
+  // aside: 보던 카드를 그대로 두고, 답이 나올 때까지 동그라미로 있는다
   public Card(Look look, string session, string state, string detail, int life, bool aside = false) {
-    Session = session;
+    Session = session; this.aside = aside;
     Look = look; State = state; Detail = detail; this.life = life;
     Board.One.Add(this, aside);
   }
@@ -633,6 +709,7 @@ class Card {
     Follower = follower;
     Session = follower.Session;
     Told = DateTime.UtcNow;
+    Since = aside ? DateTime.MinValue : DateTime.UtcNow;
     Set(Look.Work, "", "", 0);
     Board.One.Followed(this);
   }
@@ -653,13 +730,7 @@ class Card {
       return took.TotalMinutes >= 1 ? (int)took.TotalMinutes + "분 " + took.Seconds + "초" : took.Seconds + "초";
     }
   }
-  // 지금 하는 일. 에이전트가 적은 설명이 없으면 쓰고 있는 도구의 제목
-  public string Now {
-    get {
-      var status = Follower.Status;
-      return Follower.Steps.Length > 0 && !status.StartsWith("질문") ? Follower.Steps.Last() : status != "" ? status : "생각 중…";
-    }
-  }
+  public string Now { get { return Follower.Now; } }
 
   public async void Poll() {
     if (Follower == null || Follower.Ended || polling) return;
@@ -668,11 +739,13 @@ class Card {
     if (Gone) return;
     var look = Follower.Working ? Look.Work : Look.Done;
     var news = Follower.Answer != answer;
-    if (look == Look && !news && steps == Follower.Steps && suggest == Follower.Suggest) return;
+    var names = string.Join("\n", Follower.Helpers.Select(h => h.Session));
+    if (look == Look && !news && steps == Follower.Steps && suggest == Follower.Suggest && names == helpers) return;
     suggest = Follower.Suggest;
+    helpers = names;
     Look = look;
     answer = Follower.Answer;
-    if (news) Full = false;
+    if (news) { Full = false; Since = Follower.Working ? DateTime.UtcNow : Follower.Finished; } // 다시 켜서 되살린 옛 답변은 바로 동그라미가 된다
     steps = Follower.Steps;
     Board.One.Changed(this);
     if (news) Board.One.Arrived(this);
@@ -702,15 +775,27 @@ class App : Form {
     hold.Tick += delegate { Listen(); };
     tray.Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
     Preload();
+    try { Calm.Prepare(); } catch (Exception) { } // 쓸 수 없는 폴더면 방해금지를 켤 때 알린다
     new Guard();
     tray.MouseUp += (sender, e) => { if (e.Button == MouseButtons.Left) Choose(); };
     tray.ContextMenuStrip = new ContextMenuStrip();
+    var calm = new ToolStripMenuItem("방해금지") { Checked = Calm.On, ToolTipText = "소리와 화면 표시를 끄고, 에이전트가 이 컴퓨터의 마우스와 키보드를 쓰지 못하게 합니다" };
+    calm.Click += async delegate {
+      calm.Enabled = false;
+      try { await Quiet(!Calm.On); }
+      finally { calm.Checked = Calm.On; calm.Enabled = true; }
+    };
+    tray.ContextMenuStrip.Items.Add(calm);
     tray.ContextMenuStrip.Items.Add("설정…", null, delegate { setup.Open(); });
-    tray.ContextMenuStrip.Items.Add("VoiceKey 종료", null, delegate { tray.Visible = false; System.Windows.Threading.Dispatcher.CurrentDispatcher.InvokeShutdown(); });
+    tray.ContextMenuStrip.Items.Add("VoiceKey 종료", null, async delegate {
+      if (Calm.On) await Quiet(false); // 컴퓨터 유즈를 꺼 둔 채로 두지 않는다
+      tray.Visible = false;
+      System.Windows.Threading.Dispatcher.CurrentDispatcher.InvokeShutdown();
+    });
     var handle = Handle; // 창을 띄우지 않아도 BeginInvoke가 되게
     KeyHook.Use(Shortcut.Saved);
-    Action name = () => {
-      var text = "VoiceKey · " + string.Join(", ", Shortcut.Saved.Select(k => Shortcut.Name(k)));
+    name = () => {
+      var text = "VoiceKey · " + (Calm.On ? "방해금지 · " : "") + string.Join(", ", Shortcut.Saved.Select(k => Shortcut.Name(k)));
       tray.Text = text.Length > 63 ? text.Substring(0, 62) + "…" : text; // Windows가 63자까지만 받는다
     };
     name();
@@ -730,6 +815,15 @@ class App : Form {
     Board.One.Taken += text => { if (!slider.IsVisible) Choose(); slider.Draft(text); };
     Board.Restore();
     if (Settings.First) setup.Open();
+  }
+
+  Action name; // 트레이 아이콘의 설명을 새로 쓴다
+  async Task Quiet(bool on) {
+    try { await Task.Run(() => Calm.Set(on)); }
+    catch (Exception error) { Fail(null, new Exception("방해금지: " + error.Message), null); }
+    name();
+    Board.One.Hush();
+    prompt.Hush();
   }
 
   // 오류는 사용자가 카드를 이미 닫았어도 알린다.
@@ -791,7 +885,6 @@ class App : Form {
   // 짧게 누른 것이 아님이 확실해지면 듣는 중임을 보여 준다.
   void Listen() {
     hold.Stop();
-    Board.One.Reveal();
     var answering = slider.IsVisible ? slider.Target : Board.One.Reading;
     joining = slider.IsVisible && slider.Writing;
     if (!joining) slider.Shut();
@@ -823,7 +916,6 @@ class App : Form {
     if (held >= TapMs) { if (recording) Finish(true); return; }
     Discard();
     if (card != null) card.Close();
-    Board.One.Reveal();
     if (prompt.IsVisible) { prompt.Put(); Choose(); }
     else if (prompt.Waiting && !slider.IsVisible) prompt.Open();
     else if (slider.IsVisible) Dismiss();
@@ -839,7 +931,6 @@ class App : Form {
   // 세션을 읽는 데 1초쯤 걸려서 지난번 목록을 먼저 보여 준다.
   async void Choose() {
     if (slider.IsVisible) { slider.Shut(); return; }
-    Board.One.Reveal();
     slider.Open(from = Board.One.Reading);
     try { await List(); }
     catch (Exception error) { slider.Shut(); Fail(null, error, null); }

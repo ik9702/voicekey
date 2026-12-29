@@ -169,7 +169,7 @@ class Setup : Float {
     var session = new StackPanel();
     Add(session, "새 에이전트를 열 Tern 세션 이름", home);
     all.Children.Add(session);
-    tern.Checked += delegate { session.Visibility = Visibility.Visible; Missing(); };
+    tern.Checked += delegate { session.Visibility = Visibility.Visible; Appear(session, 0, -8); Missing(); };
     foreach (var choice in new[] { direct, claude }) choice.Checked += delegate { session.Visibility = Visibility.Collapsed; Missing(); };
     all.Children.Add(Gap(Text("자막", 17, Fore, true), 0, 22));
     var amount = Text("", 13, Dim);
@@ -181,8 +181,8 @@ class Setup : Float {
     sample.HorizontalAlignment = HorizontalAlignment.Center;
     all.Children.Add(new Border { Background = new LinearGradientBrush(Colors.White, Color.FromRgb(0x3B, 0x7D, 0xB8), 0), Padding = new Thickness(0, 14, 0, 14), Child = sample }); // 밝은 화면 위에서 읽히는지 볼 수 있게
     var length = Text("", 13, Dim);
-    rest.ValueChanged += delegate { length.Text = "새 소식이 없으면 " + (int)rest.Value + "초 뒤에 이름만 남기고 접기"; };
-    System.Windows.Automation.AutomationProperties.SetName(rest, "접기까지 기다리는 시간");
+    rest.ValueChanged += delegate { length.Text = (int)rest.Value + "초 뒤에 화면 위 가운데의 동그라미로 보내기"; };
+    System.Windows.Automation.AutomationProperties.SetName(rest, "동그라미로 보내기까지 기다리는 시간");
     all.Children.Add(Gap(length, 0, 14));
     all.Children.Add(rest);
     all.Children.Add(Gap(Text("소리", 17, Fore, true), 0, 22));
@@ -221,7 +221,7 @@ class Setup : Float {
     frame.AppendChild(new FrameworkElementFactory(typeof(ContentPresenter)));
     var button = new Button { Content = name, Background = back, FontSize = 16, Foreground = fore, Cursor = Cursors.Hand, Template = new ControlTemplate(typeof(Button)) { VisualTree = frame } };
     button.Click += delegate { act(); };
-    return button;
+    return Feel(button);
   }
 
   public void Open() {
@@ -251,8 +251,10 @@ class Setup : Float {
     })));
   }
   void Pick(int key) {
-    if (!picked.Contains(key)) picked.Add(key);
+    var added = !picked.Contains(key);
+    if (added) picked.Add(key);
     Keys();
+    if (added) Appear(keys.Children[keys.Children.Count - 1], -12, 0);
   }
   void Keys() {
     KeyHook.Capture = null;
