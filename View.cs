@@ -639,13 +639,13 @@ class Board : Float {
     if (aim != null) {
       var item = (FrameworkElement)drawn[aim];
       rest = Area(item);
-      pin = item.Margin.Top + Label(item);
+      pin = item.Margin.Top;
       aim.Unread = false;
     }
     peek = aim;
     Render();
   }
-  double pin; // 펼치기 전 이름표의 높이. 펼쳐도 이름표가 움직이지 않게 그 자리에 맞춘다.
+  double pin; // 펼치기 전 카드의 맨 위. 진행 상황에 밀려 내려가 있던 이름표도 여기로 올라온 뒤에 펼친다.
   // 카드 안에서 이름표(높이 40)의 위치. 표시해 둔 카드는 맨 위, 나머지는 맨 아래 줄에 있다.
   static double Label(FrameworkElement item) { return item.Tag != null ? 0 : item.ActualHeight - 40; }
   Rect Area(UIElement item) { return item.TransformToAncestor(this).TransformBounds(new Rect(item.RenderSize)); }
