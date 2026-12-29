@@ -597,6 +597,7 @@ class Card {
   public DateTime Told; // 내가 한 말을 보여 주기 시작한 때. 보냈을 때와 카드를 눌러 펼쳤을 때 5초만 보인다.
   public bool Telling { get { return Follower != null && (DateTime.UtcNow - Told).TotalSeconds < 5; } }
   public bool Said; // 마지막으로 그릴 때 내가 한 말이 보였나
+  public bool Shrunk; // 마지막으로 그릴 때 이름만 남겼나
   string seen;
   // 같은 글이 이만큼(초) 넘게 떠 있으면 이름만 남기고 접는다.
   public static int Rest { get { return int.Parse(Settings.Get("fold", "10")); } }

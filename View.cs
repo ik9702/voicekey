@@ -441,10 +441,16 @@ class Board : Float {
     else if (over != null && (peek == null && shade.Visibility == Visibility.Visible || !Shortened(over))) over = null;
     if (over != aim) { aim = over; aimed = DateTime.UtcNow; }
     if (aim == peek || (DateTime.UtcNow - aimed).TotalMilliseconds < DwellMs) return;
-    if (aim != null) { rest = Area(drawn[aim]); aim.Unread = false; }
+    if (aim != null) {
+      var item = (FrameworkElement)drawn[aim];
+      rest = Area(item);
+      pin = item.Margin.Top + (item.Tag != null ? 0 : item.ActualHeight - 40); // 이름표(높이 40)는 맨 위나 맨 아래 줄에 있다
+      aim.Unread = false;
+    }
     peek = aim;
     Render();
   }
+  double pin; // 펼치기 전 이름표의 높이. 펼쳐도 이름표가 움직이지 않게 그 자리에 맞춘다.
   Rect Area(UIElement item) { return item.TransformToAncestor(this).TransformBounds(new Rect(item.RenderSize)); }
   bool Shortened(Card card) {
     if (Words(card) == null) return false;
@@ -458,6 +464,7 @@ class Board : Float {
   // 마우스를 올려 펼친 답. 누르면 마우스를 치워도 펼쳐 둔다.
   UIElement Glance(Card card, string brief) {
     var all = (FrameworkElement)(brief != null ? Note(card, brief, false) : Article(card));
+    all.Margin = new Thickness(0, pin, 0, all.Margin.Bottom);
     all.Cursor = Cursors.Hand;
     all.MouseLeftButtonUp += delegate {
       if (card.Look != Look.Work) { peek = null; card.Full = brief == null; }
@@ -506,8 +513,32 @@ class Board : Float {
     return strip;
   }
 
+  // 방금까지 펼쳐져 있던 모습(old)을 이름표 쪽으로 말아 넣고, 아래 카드도 함께 끌어올린다.
+  static UIElement Shrink(FrameworkElement old, UIElement strip) {
+    var size = old.RenderSize;
+    strip.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+    var end = strip.DesiredSize;
+    double gap = ((FrameworkElement)strip).Margin.Top, tall = end.Height - gap;
+    var above = old.Tag != null; // 이름표가 맨 위에 있다. 아니면 맨 아래 줄에 있다.
+    Func<double, double, DoubleAnimation> glide = (a, b) => new DoubleAnimation(a, b, TimeSpan.FromMilliseconds(300)) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseInOut } };
+    var layer = new Canvas { IsHitTestVisible = false };
+    var clip = new RectangleGeometry(new Rect(size));
+    old.Clip = clip;
+    layer.Children.Add(old);
+    var host = new Grid { HorizontalAlignment = HorizontalAlignment.Left };
+    host.Children.Add(strip); host.Children.Add(layer);
+    strip.Opacity = 0;
+    if (above) old.BeginAnimation(Canvas.TopProperty, glide(0, gap - old.Margin.Top)); else Canvas.SetBottom(old, 0);
+    clip.BeginAnimation(RectangleGeometry.RectProperty, new RectAnimation(new Rect(size), new Rect(0, above ? 0 : size.Height - tall, end.Width, tall), TimeSpan.FromMilliseconds(300)) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseInOut } });
+    var height = glide(size.Height + old.Margin.Top, end.Height);
+    height.Completed += delegate { strip.Opacity = 1; host.Children.Remove(layer); host.BeginAnimation(HeightProperty, null); };
+    host.BeginAnimation(HeightProperty, height);
+    return host;
+  }
+
   void Render() {
     KeyHook.Reading(Reading == null ? null : selected);
+    var was = IsVisible && shade.Visibility != Visibility.Visible && SystemParameters.ClientAreaAnimation ? drawn.ToDictionary(d => d.Key, d => (FrameworkElement)d.Value) : null;
     live.Clear();
     stack.Children.Clear();
     drawn.Clear();
@@ -533,8 +564,14 @@ class Board : Float {
     shift.X = full ? 0 : moved.X; shift.Y = full ? 0 : moved.Y;
     var next = Next(selected);
     // 뜬 순서대로 쌓아서, 새 알림은 이미 있던 것 아래에 붙는다. 같은 에이전트에게 말하는 동안에는 앞의 카드를 가려서 이름표가 둘이 되지 않게 한다. 취소하면 다시 나온다.
-    if (!hidden) foreach (var card in shown)
-      stack.Children.Add(drawn[card] = card == peek ? Glance(card, glance) : card.Follower == null ? Speech(card) : Folded(card) ? Fold(card) : !open || card != selected ? Follow(card, card == next) : brief != null ? Note(card, brief, more) : Article(card));
+    if (!hidden) foreach (var card in shown) {
+      var fold = card != peek && card.Follower != null && Folded(card);
+      var item = card == peek ? Glance(card, glance) : card.Follower == null ? Speech(card) : fold ? Fold(card) : !open || card != selected ? Follow(card, card == next) : brief != null ? Note(card, brief, more) : Article(card);
+      FrameworkElement old;
+      if (fold && !card.Shrunk && was != null && was.TryGetValue(card, out old)) item = Shrink(old, item);
+      card.Shrunk = fold;
+      stack.Children.Add(drawn[card] = item);
+    }
     if (!IsVisible) Show();
   }
   TextBlock Clock(Card card, double size, Brush color) {
@@ -642,7 +679,7 @@ class Board : Float {
   }
   // 짧은 답. 화면을 가리지 않는 말풍선 하나
   UIElement Note(Card card, string text, bool more) {
-    var all = new StackPanel { Margin = new Thickness(0, 10, 0, 0), HorizontalAlignment = HorizontalAlignment.Left };
+    var all = new StackPanel { Tag = "above", Margin = new Thickness(0, 10, 0, 0), HorizontalAlignment = HorizontalAlignment.Left };
     all.Children.Add(Hold(Band(card.Session), Pane(card)));
     var words = Lines(text, 20, Fore, 8);
     words.FontWeight = FontWeights.SemiBold;
