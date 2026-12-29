@@ -763,7 +763,7 @@ class Card {
   public bool Said; // 마지막으로 그릴 때 내가 한 말이 보였나
   public string Shape, Shown; // 마지막으로 그린 모양과 하던 일. 바뀌면 움직임으로 이어 준다.
   // 이만큼(초) 넘게 떠 있으면 화면 위 가운데의 동그라미로 간다. 일하는 동안에는 하는 일이 바뀌어도 동그라미 그대로고, 답이 나와야 돌아온다.
-  public static int Rest { get { return int.Parse(Settings.Get("fold", "10")); } }
+  public static int Rest { get { return int.Parse(Settings.Get("fold", "30")); } }
   public double Age { get { return (DateTime.UtcNow - Since).TotalSeconds; } }
   readonly Stopwatch clock = Stopwatch.StartNew();
   int life; // 이만큼(ms) 지나면 스스로 닫힌다. 0이면 남는다.
