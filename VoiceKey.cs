@@ -843,10 +843,12 @@ class Card {
     Set(Look.Work, "", "", 0);
     Board.One.Followed(this);
   }
-  // 답을 다 읽었다. 하위 에이전트가 아직 일하고 있으면 일이 끝난 것이 아니니, 깨어나 다시 답할 때까지 동그라미로 둔다.
+  // 사용자가 닫았다. 에이전트나 그 하위 에이전트가 아직 일하고 있으면 일이 끝난 것이 아니니 동그라미로 둔다.
   public void Dismiss() {
-    if (!Answered || Follower.Ended || Follower.Helpers.Length == 0) { Close(); return; }
-    Follower.Park();
+    if (Follower == null || Follower.Ended || Look != Look.Work && !Follower.Working && Follower.Helpers.Length == 0) { Close(); return; }
+    if (Look == Look.Work && !Follower.Working) return; // 방금 답이 나와 곧 뜬다
+    if (Follower.Working) Follower.Answer = null; // 답한 뒤 깨어나 다시 일하는 중이다
+    else Follower.Park();
     answer = null; steps = Follower.Steps;
     Look = Look.Work; Since = DateTime.MinValue; Full = false;
     Board.One.Parked(this);
@@ -858,7 +860,7 @@ class Card {
     if (Closed != null) Closed();
   }
 
-  public bool Answered { get { return Follower != null && Look == Look.Done; } }
+  public bool Answered { get { return Follower != null && (Look == Look.Done || answer != null); } } // 답한 뒤 깨어나 다시 일하는 중이어도 답은 떠 있다
   public bool Expired { get { return life > 0 && clock.ElapsedMilliseconds > life; } }
   public long Beat { get { return clock.ElapsedMilliseconds; } }
   public string Time {
@@ -875,7 +877,7 @@ class Card {
     polling = true;
     try { await Task.Run(() => { Follower.Poll(); Follower.Advise(); }); } finally { polling = false; }
     if (Gone) return;
-    if (Follower.Forgotten) { Follower.Working = false; Close(); return; } // 일하는 도중에 닫은 것으로 치지 않아야 다시 깨어났을 때 뜬다
+    if (Follower.Forgotten) { Close(); return; }
     var look = Follower.Working ? Look.Work : Look.Done;
     var news = Follower.Answer != answer;
     var names = string.Join("\n", Follower.Helpers.Select(h => h.Session));

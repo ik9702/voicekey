@@ -536,22 +536,15 @@ class Board : Float {
   }
   // 하위 작업이 남아 있으면 답한 뒤에도 Tern의 상태는 계속 일하는 중이고, 그 작업이 깨우면 다시 일한다. 그래서 상태가 바뀔 때까지 지켜본다.
   async Task Attach(Agent agent, string file, DateTime since, Func<bool> busy) {
-    Follower follower = null, had = null, muted = null; // had: 떠 있던 카드의 것, muted: 일하는 도중에 닫은 것
+    Follower follower = null, had = null; // had: 떠 있던 카드의 것
     for (var i = 0; i < 60 || busy(); i++, await Task.Delay(500)) { // 새로 한 말은 상태가 바뀐 뒤에 적히기도 한다
       var mine = cards.FirstOrDefault(c => c.Session == agent.Session);
       if (mine != null && mine.Follower == null) continue; // 그 에이전트에게 말하는 중
       if (mine != null) {
-        had = mine.Follower; muted = null;
+        had = mine.Follower;
         if (had.Working) continue;
       } else if (had != null) { // 닫았다. 그때까지의 답은 다시 띄우지 않는다
-        muted = had.Working ? had : null;
         had = follower = null;
-        since = DateTime.UtcNow;
-      }
-      if (muted != null) { // 닫은 일이 끝날 때까지는 띄우지 않는다
-        await Task.Run((Action)muted.Poll);
-        if (muted.Working && !muted.Ended) continue;
-        muted = null;
         since = DateTime.UtcNow;
       }
       if (follower == null || follower.Ended) follower = await Task.Run(() => Follower.Join(agent.Session, file));
