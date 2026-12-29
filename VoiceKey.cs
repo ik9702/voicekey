@@ -861,6 +861,7 @@ class App : Form {
   readonly Setup setup = new Setup();
   Card card; // 지금 말하고 있는 카드
   readonly System.Windows.Forms.Timer hold = new System.Windows.Forms.Timer { Interval = TapMs };
+  readonly System.Windows.Forms.Timer taking = new System.Windows.Forms.Timer { Interval = 500 }; // Enter를 이만큼 누르고 있으면 추천 문장을 쓴다
   Recorder recorder;
   CancellationTokenSource previewing;
   bool recording;
@@ -871,6 +872,11 @@ class App : Form {
     this.testWav = testWav;
     limit.Tick += delegate { hook.Release(); Finish(false); }; // 키를 뗀 신호를 놓쳤을 때(잠금 화면 등)
     hold.Tick += delegate { Listen(); };
+    taking.Tick += delegate {
+      taking.Stop();
+      var text = Suggested;
+      if (text != null) Board.One.Take(text);
+    };
     tray.Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
     Preload();
     try { Calm.Prepare(); } catch (Exception) { } // 쓸 수 없는 폴더면 방해금지를 켤 때 알린다
@@ -903,7 +909,7 @@ class App : Form {
       held => BeginInvoke((Action)(() => Up(held))),
       () => BeginInvoke((Action)Cancel),
       step => BeginInvoke((Action)(() => Aim(step))),
-      () => BeginInvoke((Action)(() => { if (Board.One.Reading != null) Board.One.NextAnswer(); })));
+      pressed => BeginInvoke((Action)(() => Enter(pressed))));
     prompt.Answered += Reply;
     slider.Entered += text => {
       var target = slider.Target;
@@ -1042,6 +1048,14 @@ class App : Form {
     else if (prompt.Waiting && !slider.IsVisible) prompt.Open();
     else if (slider.IsVisible) Dismiss();
     else if (Board.One.Reading != null || !Board.One.NextAnswer()) Choose();
+  }
+  string Suggested { get { var reading = Board.One.Reading; return reading == null ? null : Board.One.Suggest(reading[1]); } }
+  // 답변이 떠 있을 때의 Enter. 추천 문장이 있으면 꾹 누르는 것일 수 있어서 뗄 때 닫고, 없으면 바로 닫는다.
+  void Enter(bool pressed) {
+    if (pressed && Suggested != null) { taking.Start(); return; }
+    if (!pressed && !taking.Enabled) return;
+    taking.Stop();
+    if (Board.One.Reading != null) Board.One.NextAnswer();
   }
   // 입력창과 함께 그 답변도 닫는다
   void Dismiss() {
@@ -1187,7 +1201,7 @@ class KeyHook {
   public bool Held { get { return held; } }
   public void Release() { held = false; }
 
-  public KeyHook(Action down, Action<long> up, Action cancel, Action<int> side, Action close) {
+  public KeyHook(Action down, Action<long> up, Action cancel, Action<int> side, Action<bool> enter) {
     var since = new Stopwatch();
     proc = (int code, IntPtr message, ref Key key) => {
       if (code < 0) return CallNextHookEx(IntPtr.Zero, code, message, ref key);
@@ -1209,8 +1223,8 @@ class KeyHook {
       if (key.Code == Escape && pressed && (held || Waiting)) { cancel(); return (IntPtr)1; }
       if (held && (key.Code == 0x25 || key.Code == 0x27)) { if (pressed) side(key.Code == 0x27 ? 1 : -1); return (IntPtr)1; }
       if (key.Code == 0x0D && (key.Flags & 0x10) == 0) {
-        if (eating) { eating = pressed; return (IntPtr)1; }
-        if (pressed && Volatile.Read(ref answer) != null && Idle && Pressed() == 0 && !Own()) { eating = true; close(); return (IntPtr)1; }
+        if (eating) { eating = pressed; if (!pressed) enter(false); return (IntPtr)1; }
+        if (pressed && Volatile.Read(ref answer) != null && Idle && Pressed() == 0 && !Own()) { eating = true; enter(true); return (IntPtr)1; }
       }
       if (pressed && key.Code != Mask && Shortcut.Modifier(key.Code) == 0) Interlocked.Exchange(ref typed, DateTime.UtcNow.Ticks);
       return CallNextHookEx(IntPtr.Zero, code, message, ref key);

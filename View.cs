@@ -508,6 +508,7 @@ class Board : Float {
     get { return !Calm.On && selected != null && selected.Answered && !Folded(selected) ? selected.Target ?? new[] { "", selected.Session } : null; }
   }
   public event Action<string> Taken; // 추천 문장을 눌렀다
+  public void Take(string text) { Taken(text); }
   public string Suggest(string session) { return cards.Where(c => c.Answered && c.Session == session).Select(c => c.Follower.Suggest).FirstOrDefault(); }
   // 말을 보내서 화면에 떠 있는 세션인가
   public bool Active(string session) { return cards.Any(c => c.Follower != null && c.Session == session); }
@@ -1028,7 +1029,7 @@ class Board : Float {
     return all;
   }
 
-  string Hint(Card card) { return card == peek ? "누르면 펼쳐 두기" : "키를 짧게 누르면 이어 쓰기  ·  Enter " + (Next(card) == null ? "닫기" : "다음 답변"); }
+  string Hint(Card card) { return card == peek ? "누르면 펼쳐 두기" : "키를 짧게 누르면 이어 쓰기  ·  Enter " + (Next(card) == null ? "닫기" : "다음 답변") + (card.Follower.Suggest == null ? "" : "  ·  꾹 누르면 추천 쓰기"); }
   // 답변. 결론이 먼저 크게, 내가 한 말은 끝에 조용히.
   UIElement Article(Card card) {
     var all = new StackPanel { Tag = "above", Margin = new Thickness(0, 0, 0, 14), Width = Wide + 20, HorizontalAlignment = HorizontalAlignment.Left };
