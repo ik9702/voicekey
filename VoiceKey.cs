@@ -1188,16 +1188,14 @@ class KeyHook {
   // 사람이 아니라 프로그램이 마우스나 키보드를 움직인 마지막 때. Windows가 그런 입력에 표식을 붙인다.
   public static DateTime Injected { get { return new DateTime(Interlocked.Read(ref injected), DateTimeKind.Utc); } }
   static void Mark() { Interlocked.Exchange(ref injected, DateTime.UtcNow.Ticks); }
-  // Enter로 답변 닫기. 다른 프로그램에서 쓰던 글의 Enter를 빼앗지 않게, 답변이 뜬 뒤로 친 글자가 없고 그 전에도 3초는 쉬었을 때만 받는다.
+  // Enter로 답변 닫기. 다른 프로그램에서 쓰던 글의 Enter를 빼앗지 않게, 지금 창에 쓰다 만 글이 있으면 3초, 없으면 1초는 쉬었을 때만 받는다.
+  // 잘못 받아도 Enter를 한 번 더 누르면 되지만, 잘못 넘기면 쓰다 만 글이 보내진다. 그래서 오래 막지 않는다.
   static object answer; // 지금 펼쳐져 있는 답변
-  static long opened, typed;
+  static long typed;
+  static IntPtr draft; // 글자를 치고 아직 Enter를 누르지 않은 창
   bool eating; // 받은 Enter를 뗄 때까지 반복 신호도 삼킨다
-  public static void Reading(object now) {
-    if (now == answer) return;
-    Interlocked.Exchange(ref opened, DateTime.UtcNow.Ticks);
-    Volatile.Write(ref answer, now);
-  }
-  static bool Idle { get { var last = Interlocked.Read(ref typed); return last < Interlocked.Read(ref opened) && DateTime.UtcNow.Ticks - last > 3 * TimeSpan.TicksPerSecond; } }
+  public static void Reading(object now) { Volatile.Write(ref answer, now); }
+  static bool Idle { get { return DateTime.UtcNow.Ticks - typed > (draft != IntPtr.Zero && draft == GetForegroundWindow() ? 3 : 1) * TimeSpan.TicksPerSecond; } }
   [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll")] static extern int GetWindowThreadProcessId(IntPtr window, out int process);
   static readonly int self = Process.GetCurrentProcess().Id;
@@ -1241,7 +1239,7 @@ class KeyHook {
         if (eating) { eating = pressed; if (!pressed) enter(false); return (IntPtr)1; }
         if (pressed && Volatile.Read(ref answer) != null && Idle && Pressed() == 0 && !Own()) { eating = true; enter(true); return (IntPtr)1; }
       }
-      if (pressed && key.Code != Mask && Shortcut.Modifier(key.Code) == 0) Interlocked.Exchange(ref typed, DateTime.UtcNow.Ticks);
+      if (pressed && key.Code != Mask && Shortcut.Modifier(key.Code) == 0) { typed = DateTime.UtcNow.Ticks; draft = key.Code == 0x0D ? IntPtr.Zero : GetForegroundWindow(); }
       return CallNextHookEx(IntPtr.Zero, code, message, ref key);
     };
     // 마우스 신호는 x, y, 단추, 표식 순서라서 넷째 칸이 표식이다.
