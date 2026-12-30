@@ -145,6 +145,7 @@ class Setup : Float {
   readonly PasswordBox secret = new PasswordBox { FontSize = 16, Foreground = Fore, CaretBrush = Fore, Background = Brushes.Transparent, BorderBrush = Gray, BorderThickness = new Thickness(0, 0, 0, 1), Padding = new Thickness(0, 3, 0, 3) };
   readonly CheckBox login = new CheckBox { Content = "로그인하면 자동으로 켜기", FontSize = 16, Foreground = Fore, Margin = new Thickness(0, 20, 0, 0) };
   readonly CheckBox sound = new CheckBox { Content = "효과음 내기", FontSize = 16, Foreground = Fore, Margin = new Thickness(0, 8, 0, 0) };
+  readonly CheckBox headset = new CheckBox { Content = "블루투스 헤드폰 버튼을 길게 눌러 말하기", FontSize = 16, Foreground = Fore, Margin = new Thickness(0, 14, 0, 0) };
   readonly ComboBox mic = new ComboBox { FontSize = 15, Padding = new Thickness(8, 5, 8, 5) }, speaker = new ComboBox { FontSize = 15, Padding = new Thickness(8, 5, 8, 5) };
   readonly RadioButton tern = Choice("Tern에서 도는 에이전트에게 보내기"), direct = Choice("Tern 없이 omp를 직접 실행하기"), claude = Choice("Tern 없이 Claude Code를 직접 실행하기");
   readonly System.Windows.Controls.Slider rest = new System.Windows.Controls.Slider { Minimum = 3, Maximum = 60, TickFrequency = 1, IsSnapToTickEnabled = true, SmallChange = 1, LargeChange = 5, Margin = new Thickness(0, 6, 0, 8) };
@@ -162,6 +163,8 @@ class Setup : Float {
     all.Children.Add(keys);
     all.Children.Add(Gap(Row(Press("키 추가", Ink, Fore, Grab), Gap(Press("Copilot 키 추가", Ink, Fore, delegate { Pick(Shortcut.Copilot); }), 6)), 0, 8));
     all.Children.Add(Gap(about, 0, 6));
+    all.Children.Add(headset);
+    all.Children.Add(Lines("길게 누르면 듣기 시작하고, 짧게 누르면 보냅니다. 길게 누를 때 음성 비서를 부르는 헤드폰이어야 합니다. 켜고 끌 때 관리자 승인이 필요합니다.", 14, Dim, 3));
     all.Children.Add(Gap(Text("받아쓰기 서버", 17, Fore, true), 0, 22));
     all.Children.Add(Lines("OpenAI와 같은 방식의 서버면 됩니다(예: https://api.openai.com/v1). 비워 두면 omp의 받아쓰기 설정을 씁니다.", 14, Dim, 3));
     Add(all, "주소", server); Add(all, "API 키", secret); Add(all, "모델", model); Add(all, "말하는 동안 미리 보여 줄 모델 (비우면 끔)", preview); Add(all, "말하는 언어 (ko, en, ja …)", language);
@@ -234,6 +237,7 @@ class Setup : Float {
     server.Text = Settings.Get("server"); secret.Password = Settings.Secret; model.Text = Settings.Get("model"); preview.Text = Settings.Get("preview"); language.Text = Settings.Language;
     home.Text = Settings.Home; ask.Text = Settings.Get("ask"); folder.Text = Settings.Folder;
     login.IsChecked = Settings.First || Settings.AtLogin;
+    headset.IsChecked = Headset.On;
     sound.IsChecked = Settings.Get("sound") != "off";
     List(mic, true); List(speaker, false);
     solid.Value = Solid;
@@ -292,6 +296,9 @@ class Setup : Float {
     try { Settings.Save(); Settings.AtLogin = login.IsChecked == true; }
     catch (Exception error) { problem.Text = "저장하지 못했습니다: " + error.Message; return; }
     KeyHook.Use(Shortcut.Saved);
+    if (headset.IsChecked != Headset.On)
+      try { Headset.Turn(headset.IsChecked == true); }
+      catch (Exception error) { headset.IsChecked = Headset.On; problem.Text = "다른 설정은 저장했습니다. 헤드폰: " + error.Message; return; }
     Shut();
     if (Saved != null) Saved();
   }

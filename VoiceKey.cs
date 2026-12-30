@@ -1125,6 +1125,7 @@ class App : Form {
       step => BeginInvoke((Action)(() => Aim(step))),
       pressed => BeginInvoke((Action)(() => Close(pressed))),
       () => BeginInvoke((Action)Write));
+    Headset.Listen(testWav == null ? "VoiceKey.Headset" : "VoiceKeyTest.Headset", () => BeginInvoke((Action)Talk));
     slider.IsVisibleChanged += delegate { if (!slider.IsVisible) KeyHook.Decline(); };
     prompt.Answered += Reply;
     slider.Entered += text => {
@@ -1182,14 +1183,28 @@ class App : Form {
 
   // 말머리가 잘리지 않게 누르자마자 녹음하고, 짧게 누른 것이었으면 버린다.
   void Down() {
+    if (recording) return; // 헤드폰으로 말하는 중이다. 뗄 때 보낸다
     card = null;
-    joining = false;
+    joining = hands = false;
     try {
       hold.Start(); // 마이크를 여는 0.3초도 누르고 있는 시간이다
       recorder = new Recorder(testWav);
       recording = true;
       limit.Start();
     } catch (Exception error) { Discard(); Fail(null, error, null); }
+  }
+  // 헤드폰 버튼은 뗀 것을 알 수 없어서, 길게 누르면 듣기 시작하고 짧게 누르면 보낸다. 다시 길게 눌러도 보낸다.
+  bool hands;
+  void Talk() {
+    if (hook.Held) return;
+    if (recording) { Finish(true); return; }
+    if (waiting != null) { waiting.TrySetResult(true); return; } // 보내기 직전인 말을 취소한다
+    Down();
+    if (!recording) return; // 마이크를 열지 못했다
+    hands = true;
+    hook.Waiting = true; // Esc로 취소할 수 있게
+    hook.Send = () => BeginInvoke((Action)(() => { if (recording) Finish(true); }));
+    Listen();
   }
   // 짧게 누른 것이 아님이 확실해지면 듣는 중임을 보여 준다.
   void Listen() {
@@ -1199,7 +1214,7 @@ class App : Form {
     if (!joining) slider.Shut();
     var target = prompt.Writing ? prompt.Target : answering ?? Core.Target(); // 답변이 떠 있으면 그 답변에 이어 말하는 것이다
     if (prompt.IsVisible) { Board.One.Topmost = false; Board.One.Topmost = true; } // 질문 창 위로 올린다
-    var mine = card = new Card(Look.Listen, target == null ? Slider.NewName : target[1], "듣는 중", joining ? "키를 떼면 쓰던 글에 이어 쓰기  ·  Esc 취소" : "키를 떼면 보내기  ·  Esc 취소", 0) { Target = target };
+    var mine = card = new Card(Look.Listen, target == null ? Slider.NewName : target[1], "듣는 중", (hands ? "헤드폰 버튼을 짧게 누르면 " : "키를 떼면 ") + (joining ? "쓰던 글에 이어 쓰기" : "보내기") + "  ·  Esc 취소", 0) { Target = target };
     mine.Closed += delegate { if (recording && card == mine) Discard(); }; // × 로 닫아도 취소
     Preload(); // ← → 로 고를 목록
     Sound.Play("start");
@@ -1245,6 +1260,8 @@ class App : Form {
   }
   void Discard() {
     recording = Sound.Hush = false; limit.Stop(); hold.Stop();
+    hook.Waiting = waiting != null;
+    hook.Send = null;
     if (previewing != null) previewing.Cancel();
     if (recorder != null) Task.Run((Action)recorder.Close); // 닫는 데 0.3초쯤 걸린다
     recorder = null;
@@ -1255,6 +1272,7 @@ class App : Form {
     if (card != null) card.Set(Look.Error, "취소했습니다", "", 1000);
   }
   void Up(long held) {
+    if (hands) { if (recording) Finish(true); return; }
     if (held >= TapMs) { if (recording) Finish(true); return; }
     Discard();
     if (card != null) card.Close();
@@ -1322,7 +1340,7 @@ class App : Form {
       var stop = waiting = new TaskCompletionSource<bool>();
       hook.Waiting = true;
       var cancelled = await Task.WhenAny(stop.Task, Task.Delay(Card.WaitMs)) == stop.Task;
-      if (waiting == stop) { waiting = null; hook.Waiting = false; }
+      if (waiting == stop) { waiting = null; hook.Waiting = hook.Send != null; } // 그새 헤드폰으로 새 말을 시작했을 수 있다
       if (cancelled || mine.Gone) {
         slider.Draft(text);
         mine.Set(Look.Error, "보내지 않았습니다", "글은 입력칸에 남겨 뒀습니다. 키를 짧게 누르면 고칠 수 있습니다.", 3000);
@@ -1440,12 +1458,12 @@ class KeyHook {
         key = caught.Dequeue();
       }
       var shift = key[2] != 0 && (Pressed() & 4) == 0; // 벌써 뗐으면 대신 누른다
-      if (shift) Send(0x10, 0x2A, 0);
-      Send(key[0], key[1], 0); Send(key[0], key[1], 2);
-      if (shift) Send(0x10, 0x2A, 2);
+      if (shift) Type(0x10, 0x2A, 0);
+      Type(key[0], key[1], 0); Type(key[0], key[1], 2);
+      if (shift) Type(0x10, 0x2A, 2);
     }
   }
-  static void Send(int code, int scan, int flags) { keybd_event((byte)code, (byte)scan, flags, Again); }
+  static void Type(int code, int scan, int flags) { keybd_event((byte)code, (byte)scan, flags, Again); }
   static bool Idle { get { return DateTime.UtcNow.Ticks - typed > (draft != IntPtr.Zero && draft == GetForegroundWindow() ? 3 : 1) * TimeSpan.TicksPerSecond; } }
   [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll")] static extern int GetWindowThreadProcessId(IntPtr window, out int process);
@@ -1461,6 +1479,7 @@ class KeyHook {
   volatile bool held;
   int holding; // 누르고 있는 키. 다른 단축키를 눌렀다 떼도 이 키를 뗄 때까지 이어진다.
   public volatile bool Waiting; // 보내기 직전인 말이 있다
+  public volatile Action Send; // 헤드폰으로 말하는 동안, 짧게 누르면 할 일
   readonly Proc proc, mouse; // GC가 거두지 않게 잡아 둔다
   public bool Held { get { return held; } }
   public void Release() { held = false; }
@@ -1472,8 +1491,10 @@ class KeyHook {
     var since = new Stopwatch();
     proc = (int code, IntPtr message, ref Key key) => {
       if (code < 0 || key.Extra == Again) return CallNextHookEx(IntPtr.Zero, code, message, ref key);
-      if ((key.Flags & 0x10) != 0 && key.Code != Mask) Mark();
       var pressed = (int)message == 0x100 || (int)message == 0x104;
+      var send = Send;
+      if (key.Code == 0xB3 && send != null) { if (pressed) send(); return (IntPtr)1; } // 재생 버튼
+      if ((key.Flags & 0x10) != 0 && key.Code != Mask) Mark();
       if (Capture != null) { Take(key.Code, pressed); return (IntPtr)1; }
       if (held && key.Code == holding || Wanted(key.Code)) {
         if (pressed && !held) {
@@ -1531,6 +1552,8 @@ static class Program {
 
   [STAThread]
   static int Main(string[] args) {
+    var helped = Headset.Run(args);
+    if (helped != null) return helped.Value;
     // 어느 칸에서 실행했든 창 전체를 보게 한다.
     foreach (var name in new[] { "TERN_PANE", "TERN_WINDOW_KEY", "TERN_PANE_SOCKET" }) Environment.SetEnvironmentVariable(name, null);
     var testWav = args.Length == 2 && args[0] == "--wav" ? args[1] : null; // 점검용: 녹음한 소리 대신 이 파일을 받아쓴다
