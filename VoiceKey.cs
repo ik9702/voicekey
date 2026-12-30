@@ -219,9 +219,21 @@ static class Core {
     if (state != null && (string)state["state"] == "waiting_input")
       throw new Exception("'" + to.Session + "' 세션이 질문에 대한 답을 기다리는 중입니다");
     var follower = to.Program != "codex.exe" ? await Task.Run(() => new Follower(to.Session, text)) : null;
-    await Tern("send " + to.Id + " paste \"" + text + "\"");
-    await Tern("send " + to.Id + " keys Enter");
-    return follower;
+    var view = Path.Combine(Calm.Views, to.Id.ToString());
+    if (!File.Exists(view) || !Process.GetProcessesByName("omp").Any(p => p.Id.ToString() == File.ReadAllText(view))) {
+      await Tern("send " + to.Id + " paste \"" + text + "\"");
+      await Tern("send " + to.Id + " keys Enter");
+      return follower;
+    }
+    // omp가 하위 에이전트를 보여 주는 동안 입력창은 그 하위 에이전트의 것이다. 확장이 본체에 넣고 이 파일을 지운다.
+    var say = view + ".say";
+    File.WriteAllText(say + ".new", text);
+    File.Delete(say);
+    File.Move(say + ".new", say);
+    for (var i = 0; i < 30 && File.Exists(say); i++) await Task.Delay(100);
+    if (!File.Exists(say)) return follower;
+    File.Delete(say);
+    throw new Exception("Tern이 '" + to.Session + "'의 하위 에이전트를 보여 주고 있어 전하지 못했습니다. 본체 화면으로 돌아간 뒤 다시 보내 주세요");
   }
 
   // 이 칸에 무엇을 보내기 전에 거친다. Tern이 다시 켜질 때 창과 데몬이 같은 번호의 칸을 따로 띄우면 "send"는 창에 보이지 않는 데몬 쪽으로 간다.
@@ -719,6 +731,7 @@ static class Sound {
 // 방해금지. 켜 둔 동안에는 소리도 화면 표시도 없고, 에이전트는 일은 하되 이 컴퓨터의 마우스와 키보드를 쓸 수 없다. 켜져 있으면 표시 파일이 있고, omp의 컴퓨터 유즈를 여기서 껐으면 그 안에 적어 둔다.
 static class Calm {
   static readonly string Flag = Path.Combine(Application.StartupPath, "quiet.txt");
+  public static readonly string Views = Path.Combine(Application.StartupPath, "view"); // 하위 에이전트를 보여 주고 있는 Tern 칸마다, 그 omp의 프로세스 번호를 적은 파일 하나
   static readonly string Agent = Path.GetDirectoryName(Follower.Roots[0]);
   public static bool On { get; private set; }
   static Calm() { On = File.Exists(Flag); }
@@ -755,8 +768,31 @@ static class Calm {
   // 컴퓨터 유즈가 없으면 스크립트로 마우스를 움직이려는 에이전트가 있다. 그런 명령은 실행하기 전에 막는다. omp는 확장을 시작할 때 읽으므로, 방해금지를 켜기 전에 미리 놓아둔다.
   public static void Prepare() {
     if (!Directory.Exists(Agent)) return;
-    var file = Path.Combine(Directory.CreateDirectory(Path.Combine(Agent, "extensions")).FullName, "voicekey-quiet.js");
-    var text = "// VoiceKey의 방해금지 모드가 켜져 있는 동안 마우스와 키보드를 움직이는 명령을 막는다. VoiceKey가 만든 파일이다.\n" +
+    Install("voicekey-main.js", "// omp가 하위 에이전트를 보여 주는 동안에도 VoiceKey에서 한 말이 본체로 가게 한다. VoiceKey가 만든 파일이다.\n" +
+      "import { mkdirSync, readFileSync, rmSync, writeFileSync } from \"node:fs\";\n" +
+      "const mark = " + Core.Dump(Views + "\\") + " + process.env.TERN_PANE;\n" +
+      "export default function (pi) {\n" +
+      "  if (!process.env.TERN_PANE) return;\n" +
+      "  let timer;\n" +
+      "  const take = () => {\n" +
+      "    try {\n" +
+      "      pi.sendUserMessage(readFileSync(mark + \".say\", \"utf8\"));\n" +
+      "      rmSync(mark + \".say\"); // 지워지면 VoiceKey는 전해진 것으로 안다\n" +
+      "    } catch {} // 온 말이 없다\n" +
+      "  };\n" +
+      "  const main = () => { clearInterval(timer); rmSync(mark, { force: true }); };\n" +
+      "  pi.on(\"session_start\", (event, ctx) => { if (ctx.agent.kind === \"main\") main(); }); // 갑자기 꺼졌을 때 남은 표시\n" +
+      "  pi.on(\"session_shutdown\", (event, ctx) => { if (ctx.agent.kind === \"main\") main(); });\n" +
+      "  pi.on(\"agent_view_changed\", event => {\n" +
+      "    main();\n" +
+      "    take();\n" +
+      "    if (!event.agentId) return;\n" +
+      "    mkdirSync(" + Core.Dump(Views) + ", { recursive: true });\n" +
+      "    writeFileSync(mark, String(process.pid));\n" +
+      "    timer = setInterval(take, 100);\n" +
+      "  });\n" +
+      "}\n");
+    Install("voicekey-quiet.js", "// VoiceKey의 방해금지 모드가 켜져 있는 동안 마우스와 키보드를 움직이는 명령을 막는다. VoiceKey가 만든 파일이다.\n" +
       "import { existsSync } from \"node:fs\";\n" +
       "const flag = " + Core.Dump(Flag) + ";\n" +
       "const uses = new RegExp(" + Core.Dump(Hands.Uses.ToString()) + ", \"i\");\n" +
@@ -765,7 +801,10 @@ static class Calm {
       "    if (/^(bash|eval)$/.test(event.toolName) && uses.test(JSON.stringify(event.input)) && existsSync(flag))\n" +
       "      return { block: true, reason: \"사용자가 방해금지 모드를 켜 두어서 마우스와 키보드를 쓸 수 없습니다. 다른 방법으로도 시도하지 말고, 화면 조작이 필요 없는 일만 계속하세요. 꼭 필요하면 나중에 하겠다고 알리세요.\" };\n" +
       "  });\n" +
-      "}\n";
+      "}\n");
+  }
+  static void Install(string name, string text) {
+    var file = Path.Combine(Directory.CreateDirectory(Path.Combine(Agent, "extensions")).FullName, name);
     if (!File.Exists(file) || File.ReadAllText(file) != text) File.WriteAllText(file, text);
   }
 }
