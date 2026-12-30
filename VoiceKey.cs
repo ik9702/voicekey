@@ -1283,19 +1283,20 @@ class KeyHook {
   bool eating; // 받은 Enter를 뗄 때까지 반복 신호도 삼킨다
   public static void Reading(object now) {
     if (Equals(now, answer)) return;
-    front = GetForegroundWindow();
+    front = Own() ? IntPtr.Zero : GetForegroundWindow();
     opened = DateTime.UtcNow.Ticks;
     offered = now != null;
     Volatile.Write(ref answer, now);
   }
-  // 답변이 떠 있을 때 글자를 치면 이어 쓰는 말로 받는다. 답변이 뜬 뒤 다른 곳을 눌렀거나, 창을 옮겼거나, 그 창에 10초 안에 쓰다 만 글이 있거나, 입력창을 그냥 닫았으면 쓰던 프로그램의 것이다.
+  // 답변이 펼쳐지면 맨 앞에 뜬 창처럼, 글자를 치면 이어 쓰는 말로 받는다. 그 뒤에 다른 곳을 눌렀거나, 창을 옮겼거나, 입력창을 그냥 닫았으면 쓰던 프로그램의 것이고, 답변을 누르면 다시 받는다.
+  // 한창 치던 글은 빼앗지 않는다(Idle).
   static volatile bool offered;
-  static IntPtr front; // 답변이 떴을 때 앞에 있던 창
+  static IntPtr front; // 답변이 떴을 때 앞에 있던 창. 우리 창이었으면 0이고 어느 창에서든 받는다.
   static long opened;
   public static void Decline() { offered = false; }
   static bool Offered { get {
     var now = GetForegroundWindow();
-    return offered && now == front && (now != draft || DateTime.UtcNow.Ticks - typed > 10 * TimeSpan.TicksPerSecond) && DateTime.UtcNow.Ticks - opened > TimeSpan.TicksPerSecond && Idle && (Pressed() & ~4) == 0 && !Own();
+    return offered && (front == IntPtr.Zero || now == front) && DateTime.UtcNow.Ticks - opened > TimeSpan.TicksPerSecond * 3 / 10 && Idle && (Pressed() & ~4) == 0 && !Own();
   } }
   static bool Letter(int code) { return code >= 0x30 && code <= 0x5A || code >= 0x60 && code <= 0x6F || code >= 0xBA && code <= 0xC0 || code >= 0xDB && code <= 0xDF || code == 0xE2; }
   // 입력창이 열리는 동안 친 키를 모아 두었다가 Replay에서 차례대로 다시 친다. {키, 스캔 코드, Shift}
@@ -1385,10 +1386,11 @@ class KeyHook {
     // 마우스 신호는 x, y, 단추, 표식 순서라서 넷째 칸이 표식이다.
     mouse = (int code, IntPtr message, ref Key at) => {
       if (code >= 0 && (at.Time & 1) != 0) Mark();
-      if (code >= 0 && offered && ((int)message == 0x201 || (int)message == 0x204)) {
+      if (code >= 0 && Volatile.Read(ref answer) != null && ((int)message == 0x201 || (int)message == 0x204)) {
         int owner;
         GetWindowThreadProcessId(WindowFromPoint(new Spot { X = at.Code, Y = at.Scan }), out owner);
-        if (owner != self) Decline();
+        offered = owner == self;
+        front = IntPtr.Zero;
       }
       return CallNextHookEx(IntPtr.Zero, code, message, ref at);
     };
