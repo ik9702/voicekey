@@ -864,6 +864,16 @@ class Recorder {
       return length;
     }
   }
+  // 방금 들어온 0.05초의 크기 0~1. 작은 소리도 보이게 제곱근으로 편다. Windows의 음량 측정기는 드라이버에 따라 늘 0이라 녹음한 것에서 잰다.
+  int heard;
+  public double Loudness() {
+    const int Step = Size / 2;
+    heard = Math.Min(Length, Math.Max(heard + Step, Length - Step)); // 소리는 0.1초씩 들어온다. 반씩 나눠 보여 준다
+    if (heard < Step) return 0;
+    var sound = new byte[Step];
+    Copy(heard - Step, sound, 0, Step);
+    return Math.Sqrt(Enumerable.Range(0, Step / 2).Max(i => Math.Abs((int)BitConverter.ToInt16(sound, i * 2))) / 32768.0);
+  }
   void Copy(int from, byte[] to, int at, int size) {
     if (test != null) Buffer.BlockCopy(test, 44 + from, to, at, size); else Marshal.Copy(memory + Count * Head + from, to, at, size);
   }
@@ -1058,7 +1068,7 @@ class App : Form {
   Card card; // 지금 말하고 있는 카드
   readonly System.Windows.Forms.Timer hold = new System.Windows.Forms.Timer { Interval = TapMs };
   readonly System.Windows.Forms.Timer taking = new System.Windows.Forms.Timer { Interval = 500 }; // Enter를 이만큼 누르고 있으면 추천 문장을 쓴다
-  Recorder recorder;
+  static Recorder recorder;
   CancellationTokenSource previewing;
   bool recording;
   bool joining; // 입력창에 쓰던 글이 있어서, 말한 것을 보내지 않고 그 뒤에 붙인다
@@ -1168,31 +1178,7 @@ class App : Form {
     else card.Set(Look.Error, error.Message, detail, 6000);
   }
 
-  // 지금 마이크 소리 크기 0~1. 작은 소리도 보이게 제곱근으로 편다.
-  static IMeter meter;
-  public static double Loudness() {
-    float peak;
-    return meter != null && meter.GetPeakValue(out peak) == 0 ? Math.Sqrt(peak) : 0;
-  }
-  static IMeter Microphone() {
-    IDevice device;
-    object found;
-    var id = typeof(IMeter).GUID;
-    var devices = (IDevices)new Devices();
-    return (Audio.Index(true) < 0 ? devices.GetDefaultAudioEndpoint(1, 0, out device) : devices.GetDevice(Settings.Get("mic"), out device)) == 0 && device.Activate(ref id, 1, IntPtr.Zero, out found) == 0 ? (IMeter)found : null;
-  }
-  [ComImport, Guid("BCDE0395-E52F-467C-8E3D-C4579291692E")] class Devices { }
-  [ComImport, Guid("A95664D2-9614-4F35-A746-DE8DB63617E6"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)] interface IDevices {
-    [PreserveSig] int EnumAudioEndpoints(int flow, int states, out IntPtr all);
-    [PreserveSig] int GetDefaultAudioEndpoint(int flow, int role, out IDevice device);
-    [PreserveSig] int GetDevice([MarshalAs(UnmanagedType.LPWStr)] string id, out IDevice device);
-  }
-  [ComImport, Guid("D666063F-1587-4E43-81F1-B948E807363F"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)] interface IDevice {
-    [PreserveSig] int Activate(ref Guid id, int context, IntPtr options, [MarshalAs(UnmanagedType.IUnknown)] out object found);
-  }
-  [ComImport, Guid("C02216F6-8C67-4B5B-9D00-D008E73E0064"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)] interface IMeter {
-    [PreserveSig] int GetPeakValue(out float peak);
-  }
+  public static double Loudness() { return recorder == null ? 0 : recorder.Loudness(); }
 
   // 말머리가 잘리지 않게 누르자마자 녹음하고, 짧게 누른 것이었으면 버린다.
   void Down() {
@@ -1211,7 +1197,6 @@ class App : Form {
     var answering = slider.IsVisible ? slider.Target : Board.One.Reading;
     joining = slider.IsVisible && slider.Writing;
     if (!joining) slider.Shut();
-    meter = Microphone();
     var target = prompt.Writing ? prompt.Target : answering ?? Core.Target(); // 답변이 떠 있으면 그 답변에 이어 말하는 것이다
     if (prompt.IsVisible) { Board.One.Topmost = false; Board.One.Topmost = true; } // 질문 창 위로 올린다
     var mine = card = new Card(Look.Listen, target == null ? Slider.NewName : target[1], "듣는 중", joining ? "키를 떼면 쓰던 글에 이어 쓰기  ·  Esc 취소" : "키를 떼면 보내기  ·  Esc 취소", 0) { Target = target };
