@@ -215,13 +215,24 @@ static class Core {
     }
     if (to == null) throw new Exception("'" + target[1] + "' 세션에 실행 중인 에이전트가 없습니다");
     // 질문 창이 떠 있을 때 Enter를 보내면 선택지를 골라 버린다. Tern 창이 없으면 이 상태는 알 수 없다.
-    var states = ((object[])Parse(await Tern("agents --all-windows --json"))).Cast<Json>();
-    if (states.Any(s => Convert.ToInt64(s["pane"]) == to.Id && (string)s["state"] == "waiting_input"))
+    var state = await Shown(to.Id);
+    if (state != null && (string)state["state"] == "waiting_input")
       throw new Exception("'" + to.Session + "' 세션이 질문에 대한 답을 기다리는 중입니다");
     var follower = to.Program != "codex.exe" ? await Task.Run(() => new Follower(to.Session, text)) : null;
     await Tern("send " + to.Id + " paste \"" + text + "\"");
     await Tern("send " + to.Id + " keys Enter");
     return follower;
+  }
+
+  // 이 칸에 무엇을 보내기 전에 거친다. Tern이 다시 켜질 때 창과 데몬이 같은 번호의 칸을 따로 띄우면 "send"는 창에 보이지 않는 데몬 쪽으로 간다.
+  // "agents"의 pid는 창에 보이는 칸의 셸이고 "process"의 것은 데몬 쪽 셸이다. 창이 없으면 null.
+  static async Task<Json> Shown(long pane) {
+    var process = Tern("process " + pane + " --json");
+    var state = ((object[])Parse(await Tern("agents --all-windows --json"))).Cast<Json>().FirstOrDefault(a => Convert.ToInt64(a["pane"]) == pane);
+    var child = ((Json)Parse(await process))["child"] as Json;
+    if (state != null && state["pid"] != null && child != null && Convert.ToInt64(state["pid"]) != Convert.ToInt64(child["pid"]))
+      throw new Exception("이 에이전트가 Tern에서 둘로 갈라져 있어 보내지 않았습니다. Tern 창에 직접 말해 주세요");
+    return state;
   }
 
   // 칸마다 에이전트의 상태. 다른 컴퓨터의 것은 기록을 읽을 수 없어서 뺀다.
@@ -252,6 +263,7 @@ static class Core {
   }
   // 승인 창은 Enter가 승인, 아래 화살표 다음 Enter가 거부다. 정말 그렇게 처리됐는지 기록으로 확인한다.
   public static async Task Approve(Question question, bool yes) {
+    await Shown(question.Pane);
     if (!await Task.Run(() => question.Pending())) throw new Exception("이미 처리된 요청입니다");
     if (!yes) await Tern("send " + question.Pane + " keys Down");
     await Tern("send " + question.Pane + " keys Enter");
@@ -262,6 +274,7 @@ static class Core {
   }
   // 양식에는 밖에서 답을 넣을 수 없어서, 양식을 닫고 답은 이어지는 말로 보낸다.
   public static async Task CloseForm(Question question) {
+    await Shown(question.Pane);
     for (var i = 0; i < 6; i++) {
       if (!await Task.Run(() => question.Pending())) { await Task.Delay(500); return; }
       await Tern("send " + question.Pane + " keys Escape");
