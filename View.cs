@@ -40,11 +40,14 @@ class Float : Window {
   }
   static DispatcherTimer pressing;
   static bool visited;
-  // 이름표를 꾹 누르면 Tern에서 그 에이전트를 연다. 카드는 누르는 사이에도 새로 그려져서, 요소가 아니라 창에서 떼는 것을 본다.
-  protected static Border Hold(Border band, string[] target) {
-    if (Settings.Direct || target == null) return band;
-    band.MouseLeftButtonDown += delegate {
+  // 이름표나 동그라미를 꾹 누르면, 누른 모니터에 Tern을 띄워 그 에이전트를 연다. 카드는 누르는 사이에도 새로 그려져서, 요소가 아니라 창에서 떼는 것을 본다.
+  protected static Border Hold(Border band, string[] target) { Hold(band, () => target); return band; }
+  protected static void Hold(UIElement item, Func<string[]> pane) {
+    item.MouseLeftButtonDown += delegate {
+      var target = pane();
+      if (Settings.Direct || target == null) return;
       var from = Forms.Cursor.Position;
+      var screen = Core.Screen;
       if (pressing != null) pressing.Stop();
       pressing = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(500) };
       pressing.Tick += async delegate {
@@ -53,12 +56,11 @@ class Float : Window {
         if (Math.Abs(now.X - from.X) + Math.Abs(now.Y - from.Y) > 12) return;
         visited = true;
         Exception failed = null;
-        try { await Core.Visit(target); } catch (Exception error) { failed = error; }
+        try { await Core.Visit(target, screen); } catch (Exception error) { failed = error; }
         if (failed != null) new Card(Look.Error, "", failed.Message, "", 6000);
       };
       pressing.Start();
     };
-    return band;
   }
   // 움직임. Windows 설정에서 애니메이션 효과를 끄면 모두 바로 바뀐다.
   protected static bool Motion { get { return SystemParameters.ClientAreaAnimation; } }
@@ -515,7 +517,16 @@ class Board : Float {
   public bool Working { get { return cards.Any(c => c.Follower != null && c.Look == Look.Work); } }
   // 지금 펼쳐져 있는 답변을 쓴 에이전트. 없으면 null. 다시 켜서 ID를 모르면 이름으로 보낸다.
   public string[] Reading {
-    get { return !Calm.On && selected != null && selected.Answered && !Folded(selected) ? selected.Target ?? new[] { "", selected.Session } : null; }
+    get { var card = Opened; return card == null ? null : card.Target ?? new[] { "", card.Session }; }
+  }
+  // 마우스를 올려 펼친 답변도 펼쳐져 있는 것이다
+  Card Opened { get { return Calm.On ? null : peek != null && peek.Answered ? peek : selected != null && selected.Answered && !Folded(selected) ? selected : null; } }
+  // 마우스를 올려 펼친 답변이면 마우스를 치워도 펼쳐 둔다
+  public void Keep() {
+    var card = Opened;
+    if (card == null || card != peek) return;
+    peek = null;
+    Select(card);
   }
   public event Action<string> Taken; // 추천 문장을 눌렀다
   public void Take(string text) { Taken(text); }
@@ -595,6 +606,7 @@ class Board : Float {
   // 보던 답을 닫고 다음 답을 연다. 접힌 답이면 먼저 펼친다. 답이 하나도 없으면 false.
   public bool NextAnswer() {
     if (Calm.On) return false;
+    Keep();
     if (selected != null && selected.Answered && Folded(selected)) { selected.Since = DateTime.UtcNow; Render(); return true; } // 접혀서 못 봤을 수 있으니 먼저 펼친다
     var closing = selected != null && selected.Answered ? selected : null;
     var next = Next(closing);
@@ -723,6 +735,7 @@ class Board : Float {
     dot.Children.Add(sign); dot.Children.Add(badge);
     System.Windows.Automation.AutomationProperties.SetName(dot, card.Session);
     dot.MouseLeftButtonUp += delegate { Select(card); };
+    Hold(dot, () => Pane(card));
     return dot;
   }
   // 동그라미에 마우스를 올리면 그 아래에 이름과 하는 일을 보여 준다
@@ -812,7 +825,8 @@ class Board : Float {
   }
 
   void Render() {
-    KeyHook.Reading(Reading == null ? null : selected);
+    var reading = Opened;
+    KeyHook.Reading(reading == null ? null : Tuple.Create(reading, reading.Follower.Answer)); // 같은 카드라도 새 답이 오면 새로 뜬 것이다
     var seen = IsVisible;
     var was = Motion && seen ? drawn.Select(d => new Seen(d.Key, (FrameworkElement)d.Value, all)).ToList() : new List<Seen>();
     var spots = Motion && seen ? round.ToDictionary(d => d.Key, d => Spot(d.Value)) : new Dictionary<Card, Point>();

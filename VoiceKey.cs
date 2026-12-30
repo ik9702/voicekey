@@ -264,23 +264,72 @@ static class Core {
   }
   [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr window);
   [DllImport("user32.dll")] static extern bool IsIconic(IntPtr window);
-  [DllImport("user32.dll")] static extern bool ShowWindowAsync(IntPtr window, int how);
-  public static async Task Visit(long pane) {
-    await Tern("focus " + pane);
-    foreach (var process in Process.GetProcessesByName("tern")) {
-      var window = process.MainWindowHandle;
-      if (window == IntPtr.Zero) continue;
-      if (IsIconic(window)) ShowWindowAsync(window, 9); // 최소화돼 있으면 되돌린다
-      SetForegroundWindow(window);
+  [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr window, int how);
+  [DllImport("user32.dll")] static extern bool IsZoomed(IntPtr window);
+  [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr window);
+  [DllImport("user32.dll")] static extern int GetWindowLong(IntPtr window, int index);
+  [DllImport("user32.dll")] static extern int GetWindowThreadProcessId(IntPtr window, out int process);
+  [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr window, int which);
+  delegate bool Each(IntPtr window, IntPtr extra);
+  [DllImport("user32.dll")] static extern bool EnumWindows(Each each, IntPtr extra);
+  [StructLayout(LayoutKind.Sequential)] struct Box { public int Left, Top, Right, Bottom; }
+  [StructLayout(LayoutKind.Sequential)] struct Monitor { public int Size; public Box All, Work; public int Flags; }
+  [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr window, out Box box);
+  [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr window, IntPtr after, int x, int y, int width, int height, int flags);
+  [DllImport("user32.dll")] static extern IntPtr MonitorFromWindow(IntPtr window, int otherwise);
+  [DllImport("user32.dll")] static extern IntPtr MonitorFromPoint(System.Drawing.Point at, int otherwise);
+  [DllImport("user32.dll")] static extern bool GetMonitorInfo(IntPtr screen, ref Monitor monitor);
+  [DllImport("user32.dll")] static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
+  // 마우스가 있는 모니터
+  public static IntPtr Screen { get { return MonitorFromPoint(Cursor.Position, 2); } }
+  // ponytail: Tern 창이 여럿이면 맨 앞의 것을 고른다. 그 에이전트가 있는 창을 고르려면 창 제목을 세션 이름과 맞춰 본다.
+  static IntPtr Window() {
+    var ids = Process.GetProcessesByName("tern").Select(p => p.Id).ToList();
+    var found = IntPtr.Zero;
+    EnumWindows((window, extra) => {
+      int owner;
+      GetWindowThreadProcessId(window, out owner);
+      if (!ids.Contains(owner) || !IsWindowVisible(window) || GetWindow(window, 4) != IntPtr.Zero || (GetWindowLong(window, -20) & 0x80) != 0) return true; // 대화 상자(OWNER)나 TOOLWINDOW
+      found = window;
+      return false;
+    }, IntPtr.Zero);
+    return found;
+  }
+  static void Bring(IntPtr window, IntPtr screen) {
+    var was = SetThreadDpiAwarenessContext((IntPtr)(-4)); // 배율이 다른 모니터에서도 실제 픽셀로 잰다
+    if (IsIconic(window)) ShowWindow(window, 9); // 최소화돼 있으면 되돌린다
+    if (MonitorFromWindow(window, 2) != screen) {
+      var large = IsZoomed(window);
+      if (large) ShowWindow(window, 9); // 최대화한 채로는 옮겨지지 않는다
+      var to = new Monitor { Size = Marshal.SizeOf(typeof(Monitor)) };
+      Box box;
+      if (GetMonitorInfo(screen, ref to) && GetWindowRect(window, out box)) {
+        int width = Math.Min(box.Right - box.Left, to.Work.Right - to.Work.Left), height = Math.Min(box.Bottom - box.Top, to.Work.Bottom - to.Work.Top);
+        SetWindowPos(window, IntPtr.Zero, (to.Work.Left + to.Work.Right - width) / 2, (to.Work.Top + to.Work.Bottom - height) / 2, width, height, 0x14); // NOZORDER, NOACTIVATE
+      }
+      if (large) ShowWindow(window, 3);
     }
+    SetForegroundWindow(window);
+    SetThreadDpiAwarenessContext(was);
+  }
+  public static async Task Visit(long pane, IntPtr screen) {
+    await Tern("focus " + pane); // 창이 없어도 성공한다
+    var window = Window();
+    if (window == IntPtr.Zero) { // 창을 모두 닫아도 에이전트는 뒤에서 돈다
+      Process.Start(new ProcessStartInfo(Path.ChangeExtension(TernPath, ".exe")) { WorkingDirectory = Path.GetDirectoryName(TernPath) }).Dispose();
+      for (var i = 0; i < 50 && window == IntPtr.Zero; i++) { await Task.Delay(200); window = Window(); }
+      if (window == IntPtr.Zero) throw new Exception("Tern 창을 열지 못했습니다");
+      await Tern("focus " + pane);
+    }
+    await Task.Run(() => Bring(window, screen));
   }
   // Tern을 다시 켜서 ID가 바뀌었거나 모르면 이름으로 찾는다.
-  public static async Task Visit(string[] target) {
+  public static async Task Visit(string[] target, IntPtr screen) {
     long pane;
-    if (long.TryParse(target[0], out pane)) try { await Visit(pane); return; } catch (Exception) { }
+    if (long.TryParse(target[0], out pane)) try { await Visit(pane, screen); return; } catch (Exception) { }
     var agent = (await Agents()).FirstOrDefault(a => a.Session == target[1]);
     if (agent == null) throw new Exception("'" + target[1] + "' 에이전트를 Tern에서 찾지 못했습니다");
-    await Visit(agent.Id);
+    await Visit(agent.Id, screen);
   }
 
   // 이 기록을 쓰는 에이전트의 이름. 모르면 빈 글.
@@ -1106,7 +1155,7 @@ class App : Form {
   }
   // 답변이 떠 있을 때 친 글자. 입력창을 열고 거기에 다시 친다.
   void Write() {
-    try { if (Board.One.Reading != null && !slider.IsVisible) Choose(); }
+    try { if (Board.One.Reading != null && !slider.IsVisible) { Board.One.Keep(); Choose(); } }
     finally { BeginInvoke((Action)hook.Replay); }
   }
   // 입력창과 함께 그 답변도 닫는다
@@ -1233,20 +1282,20 @@ class KeyHook {
   static IntPtr draft; // 글자를 치고 아직 Enter를 누르지 않은 창
   bool eating; // 받은 Enter를 뗄 때까지 반복 신호도 삼킨다
   public static void Reading(object now) {
-    if (now == answer) return;
+    if (Equals(now, answer)) return;
     front = GetForegroundWindow();
     opened = DateTime.UtcNow.Ticks;
     offered = now != null;
     Volatile.Write(ref answer, now);
   }
-  // 답변이 떠 있을 때 글자를 치면 이어 쓰는 말로 받는다. 답변이 뜬 뒤 다른 곳을 눌렀거나, 창을 옮겼거나, 그 창에 쓰다 만 글이 있거나, 입력창을 그냥 닫았으면 쓰던 프로그램의 것이다.
+  // 답변이 떠 있을 때 글자를 치면 이어 쓰는 말로 받는다. 답변이 뜬 뒤 다른 곳을 눌렀거나, 창을 옮겼거나, 그 창에 10초 안에 쓰다 만 글이 있거나, 입력창을 그냥 닫았으면 쓰던 프로그램의 것이다.
   static volatile bool offered;
   static IntPtr front; // 답변이 떴을 때 앞에 있던 창
   static long opened;
   public static void Decline() { offered = false; }
   static bool Offered { get {
     var now = GetForegroundWindow();
-    return offered && now == front && now != draft && DateTime.UtcNow.Ticks - opened > TimeSpan.TicksPerSecond && Idle && (Pressed() & ~4) == 0 && !Own();
+    return offered && now == front && (now != draft || DateTime.UtcNow.Ticks - typed > 10 * TimeSpan.TicksPerSecond) && DateTime.UtcNow.Ticks - opened > TimeSpan.TicksPerSecond && Idle && (Pressed() & ~4) == 0 && !Own();
   } }
   static bool Letter(int code) { return code >= 0x30 && code <= 0x5A || code >= 0x60 && code <= 0x6F || code >= 0xBA && code <= 0xC0 || code >= 0xDB && code <= 0xDF || code == 0xE2; }
   // 입력창이 열리는 동안 친 키를 모아 두었다가 Replay에서 차례대로 다시 친다. {키, 스캔 코드, Shift}
@@ -1326,7 +1375,11 @@ class KeyHook {
         if (eating) { eating = pressed; if (!pressed) enter(false); return (IntPtr)1; }
         if (pressed && Volatile.Read(ref answer) != null && Idle && Pressed() == 0 && !Own()) { eating = true; enter(true); return (IntPtr)1; }
       }
-      if (pressed && key.Code != Mask && Shortcut.Modifier(key.Code) == 0) { typed = DateTime.UtcNow.Ticks; draft = key.Code == 0x0D ? IntPtr.Zero : GetForegroundWindow(); }
+      if (pressed && key.Code != Mask && Shortcut.Modifier(key.Code) == 0) {
+        typed = DateTime.UtcNow.Ticks;
+        if (key.Code == 0x0D) draft = IntPtr.Zero;
+        else if (Letter(key.Code) && (Pressed() & ~4) == 0) draft = GetForegroundWindow(); // Ctrl+C나 화살표는 글이 아니다
+      }
       return CallNextHookEx(IntPtr.Zero, code, message, ref key);
     };
     // 마우스 신호는 x, y, 단추, 표식 순서라서 넷째 칸이 표식이다.

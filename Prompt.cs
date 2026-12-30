@@ -390,6 +390,6 @@ class Prompt : Float {
     var pane = now.Pane;
     now = null;
     Leave();
-    try { await Core.Visit(pane); } catch (Exception error) { new Card(Look.Error, "", error.Message, "", 6000); }
+    try { await Core.Visit(pane, Core.Screen); } catch (Exception error) { new Card(Look.Error, "", error.Message, "", 6000); }
   }
 }
