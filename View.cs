@@ -562,10 +562,14 @@ class Board : Float {
       }
       if (follower == null || follower.Ended) follower = await Task.Run(() => Follower.Join(agent.Session, file));
       else await Task.Run((Action)follower.Poll);
-      if (follower == null || follower.Ended || !follower.Working && follower.Finished < since) continue; // 아직 지난번 일이다
+      if (follower == null || follower.Ended) continue;
+      var past = !follower.Working && follower.Finished < since; // 지난번 일이다
+      if (past && follower.Helpers.Length == 0) continue;
       mine = cards.FirstOrDefault(c => c.Session == agent.Session); // 읽는 사이에 바뀌었을 수 있다
+      if (mine == null && had != null) continue; // 읽는 사이에 닫았다
       if (mine != null && (mine.Follower == null || !mine.Follower.Ended && (mine.Follower.Working || follower.Sent < mine.Follower.Finished))) continue;
       if (follower.Working) follower.Answer = null; // 지켜보는 사이에 다시 시작했으면 앞의 답은 새 소식이 아니다
+      else if (past) follower.Park(); // 하위 에이전트를 돌려 두고 쉬는 중이다
       new Card(Look.Work, agent.Session, "", "", 0, true) { Target = new[] { agent.Id.ToString(), agent.Session } }.Follow(follower);
       had = follower;
       follower = null;

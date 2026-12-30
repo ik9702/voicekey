@@ -224,6 +224,11 @@ static class Core {
     return follower;
   }
 
+  // 칸마다 에이전트의 상태. 다른 컴퓨터의 것은 기록을 읽을 수 없어서 뺀다.
+  public static async Task<Dictionary<long, string>> States() {
+    return ((object[])Parse(await Tern("agents --all-windows --json"))).Cast<Json>().Where(a => !a.ContainsKey("host") || Convert.ToInt64(a["host"]) == 0).ToDictionary(a => Convert.ToInt64(a["pane"]), a => Follower.Get(a, "state"));
+  }
+
   // 이 칸의 에이전트가 기다리는 질문. 기록에서 찾지 못하면 null.
   public static async Task<Question> Asked(long pane) {
     var agents = Agents();

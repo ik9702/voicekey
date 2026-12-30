@@ -204,23 +204,22 @@ class Prompt : Float {
   public bool Writing { get { return now != null && !now.Approval && rows.Count > 0; } }
   public string[] Target { get { return new[] { now.Pane.ToString(), now.Session }; } }
 
-  // Tern이 상태가 바뀔 때마다 한 줄씩 보내 준다. 처음에는 지금 상태를 모두 보낸다.
+  // Tern의 목록을 2초마다 읽는다. 상태를 알려 주는 신호(tern events)는 하위 작업을 기다리는 에이전트를 쉬는 중이라고 해서 쓰지 않는다(1.0.7).
   void Watch() {
+    var known = new Dictionary<long, string>();
     while (true) {
       if (!Settings.Direct) try {
-        using (var process = Process.Start(Core.TernStart("events --filter status_changed"))) {
-          process.ErrorDataReceived += delegate { };
-          process.BeginErrorReadLine();
-          for (string line; (line = process.StandardOutput.ReadLine()) != null;) {
-            var entry = Core.Parse(line) as Json;
-            if (entry == null || !entry.ContainsKey("pane")) continue;
-            var pane = Convert.ToInt64(entry["pane"]);
-            var state = Follower.Get(entry, "state");
-            Dispatcher.BeginInvoke((Action)(() => Changed(pane, state)));
-          }
+        var now = Core.States().Result;
+        foreach (var gone in known.Keys.Where(p => !now.ContainsKey(p)).ToList()) now[gone] = "exited";
+        foreach (var one in now) {
+          string old;
+          if (known.TryGetValue(one.Key, out old) && old == one.Value) continue;
+          long pane = one.Key; var state = one.Value;
+          Dispatcher.BeginInvoke((Action)(() => Changed(pane, state)));
         }
+        known = now;
       } catch (Exception) { } // Tern이 꺼져 있거나 다시 켜지는 중
-      Thread.Sleep(5000);
+      Thread.Sleep(2000);
     }
   }
   async void Changed(long pane, string state) {
