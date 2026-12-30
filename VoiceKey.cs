@@ -20,6 +20,8 @@ using System.Web.Script.Serialization;
 using System.Windows.Forms;
 using Json = System.Collections.Generic.Dictionary<string, object>;
 
+[assembly: System.Reflection.AssemblyVersion("1.6.0")] // 배포할 때 태그(v1.6.0)와 같게 올린다. 다르면 업데이트가 받은 파일을 거절한다.
+
 // Group은 Tern 세션 이름, Session은 그 안에서 이 에이전트만의 이름("세션 이름" 또는 "세션 이름 번호")
 class Agent { public string Session, Group, Title, Program; public long Id; }
 
@@ -943,6 +945,48 @@ class Card {
   }
 }
 
+class Release { public Version Version; public string Url, Sum; }
+
+// GitHub의 최신 배포를 찾아 실행 파일을 바꾼다. 도는 실행 파일은 지울 수 없지만 이름은 바꿀 수 있다.
+static class Updater {
+  static string Feed = "https://api.github.com/repos/ik9702/voicekey/releases/latest";
+  static readonly string Exe = Application.ExecutablePath, Old = Exe + ".old", New = Exe + ".new";
+  static readonly HttpClient Http = new HttpClient { Timeout = TimeSpan.FromMinutes(5) };
+  public static readonly Version Mine = typeof(Updater).Assembly.GetName().Version;
+  static Updater() {
+    System.Net.ServicePointManager.SecurityProtocol |= System.Net.SecurityProtocolType.Tls12; // GitHub은 1.2부터 받는다
+    Http.DefaultRequestHeaders.UserAgent.ParseAdd("VoiceKey"); // 없으면 GitHub이 거절한다
+  }
+
+  // 지금보다 새 배포. 없으면 null.
+  public static async Task<Release> Find() {
+    var latest = (Json)Core.Parse(await Http.GetStringAsync(Feed));
+    var version = new Version(((string)latest["tag_name"]).TrimStart('v'));
+    if (version <= new Version(Mine.ToString(3))) return null;
+    var file = ((System.Collections.IEnumerable)latest["assets"]).Cast<Json>().FirstOrDefault(a => (string)a["name"] == "VoiceKey.zip");
+    return file == null ? null : new Release { Version = version, Url = (string)file["browser_download_url"], Sum = Follower.Get(file, "digest") }; // 파일을 아직 올리는 중이면 없다
+  }
+  public static async Task Fetch(Release release) {
+    var zip = await Http.GetByteArrayAsync(release.Url);
+    using (var sha = System.Security.Cryptography.SHA256.Create())
+      if ("sha256:" + BitConverter.ToString(sha.ComputeHash(zip)).Replace("-", "").ToLower() != release.Sum) throw new Exception("받은 파일이 배포된 것과 다릅니다");
+    using (var archive = new System.IO.Compression.ZipArchive(new MemoryStream(zip))) {
+      var entry = archive.GetEntry("VoiceKey.exe");
+      if (entry == null) throw new Exception("배포 파일에 VoiceKey.exe가 없습니다");
+      using (var from = entry.Open()) using (var to = File.Create(New)) from.CopyTo(to);
+    }
+    if (System.Reflection.AssemblyName.GetAssemblyName(New).Version.ToString(3) != release.Version.ToString(3)) { File.Delete(New); throw new Exception("배포 파일의 버전이 " + release.Version + "이 아닙니다"); }
+  }
+  // 새 실행 파일을 제자리에 놓고 켠다. 켜진 쪽은 이쪽이 끝날 때까지 기다린다(Main).
+  public static void Swap() {
+    File.Delete(Old);
+    File.Move(Exe, Old);
+    try { File.Move(New, Exe); Process.Start(Exe, "--updated"); }
+    catch (Exception) { File.Delete(Exe); File.Move(Old, Exe); throw; }
+  }
+  public static void Clean() { try { File.Delete(Old); } catch (IOException) { } catch (UnauthorizedAccessException) { } }
+}
+
 // 화면에 나오지 않는 창. 키 신호를 받아 녹음하고 보낸다.
 class App : Form {
   const int TapMs = 300, LimitMs = 180000;
@@ -961,6 +1005,9 @@ class App : Form {
   bool recording;
   bool joining; // 입력창에 쓰던 글이 있어서, 말한 것을 보내지 않고 그 뒤에 붙인다
   TaskCompletionSource<bool> waiting; // 보내기 직전인 말을 취소하는 스위치
+  readonly ToolStripMenuItem renew = new ToolStripMenuItem("업데이트 확인 (지금 " + Updater.Mine.ToString(3) + ")");
+  readonly System.Windows.Forms.Timer daily = new System.Windows.Forms.Timer { Interval = 60000 }; // 켜고 1분 뒤, 그다음부터 하루에 한 번
+  Release found; // 아직 설치하지 않은 새 버전
 
   public App(string testWav) {
     this.testWav = testWav;
@@ -985,6 +1032,11 @@ class App : Form {
     };
     tray.ContextMenuStrip.Items.Add(calm);
     tray.ContextMenuStrip.Items.Add("설정…", null, delegate { setup.Open(); });
+    renew.Click += delegate { Renew(true); };
+    tray.ContextMenuStrip.Items.Add(renew);
+    tray.BalloonTipClicked += delegate { if (found != null) Renew(true); };
+    daily.Tick += delegate { daily.Interval = 86400000; Updater.Clean(); Renew(false); };
+    daily.Start();
     tray.ContextMenuStrip.Items.Add("VoiceKey 종료", null, async delegate {
       if (Calm.On) await Quiet(false); // 컴퓨터 유즈를 꺼 둔 채로 두지 않는다
       tray.Visible = false;
@@ -1015,6 +1067,30 @@ class App : Form {
     Board.One.Taken += text => { if (!slider.IsVisible) Choose(); slider.Draft(text); };
     Board.Restore();
     if (Settings.First) setup.Open();
+  }
+
+  // asked: 사용자가 눌렀다. 새 버전을 이미 찾아 뒀으면 설치하고, 아니면 찾아보기만 한다.
+  async void Renew(bool asked) {
+    if (!renew.Enabled) return;
+    renew.Enabled = false;
+    try {
+      if (asked && found != null) {
+        renew.Text = "새 버전을 받는 중…";
+        await Updater.Fetch(found);
+        renew.Text = "하던 일이 끝나면 다시 켭니다";
+        while (Board.One.Busy || slider.IsVisible || prompt.IsVisible) await Task.Delay(500); // 다시 켜면 사라지는 것들
+        Updater.Swap();
+        tray.Visible = false;
+        System.Windows.Threading.Dispatcher.CurrentDispatcher.InvokeShutdown();
+        return;
+      }
+      var before = found;
+      found = await Updater.Find();
+      if (found == null) { if (asked) tray.ShowBalloonTip(5000, "VoiceKey", "지금 쓰는 " + Updater.Mine.ToString(3) + "이 최신 버전입니다.", ToolTipIcon.None); }
+      else if (asked || !Calm.On && (before == null || before.Version != found.Version)) tray.ShowBalloonTip(10000, "VoiceKey " + found.Version + "이 나왔습니다", "여기를 누르면 설치하고 다시 켭니다.", ToolTipIcon.None);
+    } catch (Exception error) { if (asked) Fail(null, new Exception("업데이트: " + error.GetBaseException().Message), null); }
+    renew.Text = found == null ? "업데이트 확인 (지금 " + Updater.Mine.ToString(3) + ")" : found.Version + " 설치하고 다시 켜기";
+    renew.Enabled = true;
   }
 
   Action name; // 트레이 아이콘의 설명을 새로 쓴다
@@ -1408,14 +1484,16 @@ class KeyHook {
 static class Program {
   [DllImport("user32.dll")] static extern bool SetProcessDPIAware();
 
+  static bool Inherit(Mutex mutex) { try { return mutex.WaitOne(20000); } catch (AbandonedMutexException) { return true; } }
+
   [STAThread]
   static int Main(string[] args) {
     // 어느 칸에서 실행했든 창 전체를 보게 한다.
     foreach (var name in new[] { "TERN_PANE", "TERN_WINDOW_KEY", "TERN_PANE_SOCKET" }) Environment.SetEnvironmentVariable(name, null);
     var testWav = args.Length == 2 && args[0] == "--wav" ? args[1] : null; // 점검용: 녹음한 소리 대신 이 파일을 받아쓴다
     bool first;
-    using (new Mutex(true, testWav == null ? "VoiceKey" : "VoiceKeyTest", out first)) {
-      if (!first) return 0;
+    using (var mutex = new Mutex(true, testWav == null ? "VoiceKey" : "VoiceKeyTest", out first)) {
+      if (!first && !(args.Contains("--updated") && Inherit(mutex))) return 0; // 업데이트했으면 옛 버전이 끝나기를 기다린다
       SetProcessDPIAware();
       Application.EnableVisualStyles();
       using (new App(testWav)) System.Windows.Threading.Dispatcher.Run();

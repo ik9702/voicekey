@@ -515,6 +515,8 @@ class Board : Float {
   public double Tall { get { return !IsVisible || drawn.Count == 0 || put.Y > Height / 2 ? 0 : Math.Max(0, put.Y) + column.ActualHeight + 10; } }
   public event Action Resized;
   public bool Working { get { return cards.Any(c => c.Follower != null && c.Look == Look.Work); } }
+  // VoiceKey를 끄면 잃는 것이 있다: 아직 에이전트에게 넘기지 못한 말, 직접 띄운 에이전트가 하던 일
+  public bool Busy { get { return cards.Any(c => (c.Follower == null || Settings.Direct) && (c.Look == Look.Listen || c.Look == Look.Wait || c.Look == Look.Work)); } }
   // 지금 펼쳐져 있는 답변을 쓴 에이전트. 없으면 null. 다시 켜서 ID를 모르면 이름으로 보낸다.
   public string[] Reading {
     get { var card = Opened; return card == null ? null : card.Target ?? new[] { "", card.Session }; }
