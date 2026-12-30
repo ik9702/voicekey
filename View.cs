@@ -555,7 +555,7 @@ class Board : Float {
       if (mine != null && mine.Follower == null) continue; // 그 에이전트에게 말하는 중
       if (mine != null) {
         had = mine.Follower;
-        if (had.Working) continue;
+        if (had.Working && !had.Lost) continue;
       } else if (had != null) { // 닫았다. 그때까지의 답은 다시 띄우지 않는다
         had = follower = null;
         since = DateTime.UtcNow;
@@ -567,7 +567,7 @@ class Board : Float {
       if (past && follower.Helpers.Length == 0) continue;
       mine = cards.FirstOrDefault(c => c.Session == agent.Session); // 읽는 사이에 바뀌었을 수 있다
       if (mine == null && had != null) continue; // 읽는 사이에 닫았다
-      if (mine != null && (mine.Follower == null || !mine.Follower.Ended && (mine.Follower.Working || follower.Sent < mine.Follower.Finished))) continue;
+      if (mine != null && (mine.Follower == null || !mine.Follower.Ended && !mine.Follower.Lost && (mine.Follower.Working || follower.Sent < mine.Follower.Finished))) continue;
       if (follower.Working) follower.Answer = null; // 지켜보는 사이에 다시 시작했으면 앞의 답은 새 소식이 아니다
       else if (past) follower.Park(); // 하위 에이전트를 돌려 두고 쉬는 중이다
       new Card(Look.Work, agent.Session, "", "", 0, true) { Target = new[] { agent.Id.ToString(), agent.Session } }.Follow(follower);

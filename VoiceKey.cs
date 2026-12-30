@@ -420,6 +420,7 @@ class Follower {
   // 지금 하는 일. 에이전트가 적은 설명이 없으면 쓰고 있는 도구의 제목
   public string Now { get { return Steps.Length > 0 && !Status.StartsWith("질문") ? Steps.Last() : Status != "" ? Status : "생각 중…"; } }
   public bool Found { get { return file != null; } }
+  public bool Lost { get { return file == null && Took.TotalSeconds > 30; } } // 한 말이 기록에 없다. 하위 에이전트로 들어갔거나 사라졌다
   public DateTime Finished { get { return Sent + Took; } }
   public TimeSpan Took { get { return (Working ? DateTime.UtcNow : finished) - Sent; } }
 
