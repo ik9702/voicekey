@@ -21,10 +21,10 @@ using Forms = System.Windows.Forms;
 class Float : Window {
   // 글자 뒤의 바탕. 설정에서 투명도를 바꾸면 떠 있는 것까지 바로 바뀌게 얼리지 않는다.
   protected static readonly Brush Ink = new SolidColorBrush(Color.FromArgb(0xF7, 0, 0, 0));
-  protected static readonly LinearGradientBrush Veil = new LinearGradientBrush { StartPoint = new Point(0, 0), EndPoint = new Point(1, 0) };
+  protected static readonly Brush Plate = new SolidColorBrush(System.Windows.Media.Colors.Black); // 답변을 담는 창의 바탕
   public static int Solid { get { return int.Parse(Settings.Get("solid", "100")); } }
   // 답변은 오래 읽는 글이라 그 바탕은 자막보다 훨씬 덜 비치게 한다.
-  protected static void Thin(int percent) { Ink.Opacity = percent / 100.0; Veil.Opacity = 0.6 + 0.4 * Ink.Opacity; }
+  protected static void Thin(int percent) { Ink.Opacity = percent / 100.0; Plate.Opacity = 0.7 + 0.3 * Ink.Opacity; }
   // 고른 글꼴에 없는 글자는 Windows의 기본 글꼴로 나온다. 떠 있는 창까지 바로 바뀐다. 창은 모두 켤 때 한 번만 만든다.
   static readonly List<Float> windows = new List<Float>();
   protected static FontFamily Face(string name) { return new FontFamily((name == "" ? "" : name + ", ") + "Segoe UI, Malgun Gothic"); }
@@ -447,8 +447,7 @@ class Board : Float {
   readonly Grid all = new Grid();
   Border grip, hide, reset;
   StackPanel handle; // 그 버튼들의 줄
-  bool dim; // 그늘이 깔려 있다. 걷히는 중에는 거짓
-  readonly Border shade = new Border { HorizontalAlignment = HorizontalAlignment.Left, Width = Edge + Wide + 260, Visibility = Visibility.Collapsed, Opacity = 0 };
+  bool dim; // 긴 답을 펼쳐 놓았다
   readonly DispatcherTimer timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(50) };
   readonly List<Action> live = new List<Action>(); // 시간, 소리 크기처럼 계속 바뀌는 것
   Card selected, back; // back: 말하거나 안내가 뜨기 전에 보고 있던 카드
@@ -461,20 +460,8 @@ class Board : Float {
   Rect rest; // 펼치기 전에 카드가 있던 자리. 펼친 모양이 더 작아도 마우스가 벗어난 것으로 치지 않게.
 
   Board() : base(false) {
-    // 답을 펼쳤을 때 글자 뒤에 깔리는 그늘. 흰 화면 위에서도 읽혀야 한다.
-    Veil.GradientStops.Add(new GradientStop(Color.FromArgb(0xF2, 0, 0, 0), 0));
-    Veil.GradientStops.Add(new GradientStop(Color.FromArgb(0xEA, 0, 0, 0), 0.72));
-    Veil.GradientStops.Add(new GradientStop(Color.FromArgb(0, 0, 0, 0), 1));
-    shade.Background = Veil;
     Thin(Solid);
-    var fade = new LinearGradientBrush { StartPoint = new Point(0, 0), EndPoint = new Point(0, 60), MappingMode = BrushMappingMode.Absolute };
-    fade.GradientStops.Add(new GradientStop(Colors.Transparent, 0));
-    fade.GradientStops.Add(new GradientStop(Colors.Black, 1));
-    shade.OpacityMask = fade;
-    shade.RenderTransformOrigin = new Point(0.5, 0.5);
-    shade.RenderTransform = new ScaleTransform(1, -1); // 아래쪽 끝이 흐려지게 뒤집는다
     var root = new Grid { VerticalAlignment = VerticalAlignment.Top };
-    root.Children.Add(shade);
     column.Children.Add(stack);
     column.Children.Add(handle = Handle());
     root.Children.Add(column);
@@ -696,8 +683,8 @@ class Board : Float {
     Render();
   }
   double pin; // 펼치기 전 카드의 맨 위. 진행 상황에 밀려 내려가 있던 이름표도 여기로 올라온 뒤에 펼친다.
-  // 카드 안에서 이름표(높이 40)의 위치. 표시해 둔 카드는 맨 위, 나머지는 맨 아래 줄에 있다.
-  static double Label(FrameworkElement item) { return item.Tag != null ? 0 : item.ActualHeight - 40; }
+  // 카드 안에서 이름표(높이 40)의 위치. Tag에 적어 둔 카드는 그 자리, 나머지는 맨 아래 줄에 있다.
+  static Vector Label(FrameworkElement item) { return item.Tag != null ? (Vector)item.Tag : new Vector(0, item.ActualHeight - 40); }
   Rect Area(UIElement item) { return item.TransformToAncestor(this).TransformBounds(new Rect(item.RenderSize)); }
   bool Shortened(Card card) {
     if (Words(card) == null) return false;
@@ -711,7 +698,7 @@ class Board : Float {
   // 마우스를 올려 펼친 답. 누르면 마우스를 치워도 펼쳐 둔다.
   UIElement Glance(Card card, string brief) {
     var all = (FrameworkElement)(brief != null ? Note(card, brief, false) : Article(card));
-    all.Margin = new Thickness(0, pin, 0, all.Margin.Bottom);
+    if (stack.Children.Count > 0) all.Margin = new Thickness(all.Margin.Left, pin, 0, all.Margin.Bottom);
     all.Cursor = Cursors.Hand;
     all.MouseLeftButtonUp += delegate {
       if (card.Look != Look.Work) { peek = null; card.Full = brief == null; }
@@ -860,13 +847,13 @@ class Board : Float {
   // 다시 그리기 직전의 모습. 카드는 그릴 때마다 새로 만들므로, 이것과 견주어 옛 자리와 옛 크기에서 새것으로 이어 준다.
   class Seen {
     public Card Card; public string Shape; public FrameworkElement Item;
-    public Point At, Place; public Rect Open; public double Label, Opacity; // Place: 화면에서 이름표가 있던 자리
+    public Point At, Place; public Rect Open; public Vector Label; public double Opacity; // Place: 화면에서 이름표가 있던 자리
     public Seen(Card card, FrameworkElement item, UIElement all) {
       Card = card; Shape = card.Shape; Item = item;
       At = (Point)VisualTreeHelper.GetOffset(item) + Lag(item);
       Open = item.Clip == null ? new Rect(item.RenderSize) : ((RectangleGeometry)item.Clip).Rect;
       Label = Board.Label(item); Opacity = item.Opacity;
-      Place = item.TranslatePoint(new Point(0, Label), all);
+      Place = item.TranslatePoint((Point)Label, all);
     }
   }
   void Haunt(Seen old, Vector to) {
@@ -882,11 +869,11 @@ class Board : Float {
   void Morph(Seen old, Card card, FrameworkElement item, double climb) {
     var label = Label(item);
     var size = new Rect(item.RenderSize);
-    var by = old.At + new Vector(0, old.Label) - ((Point)VisualTreeHelper.GetOffset(item) + new Vector(0, label));
+    var by = old.At + old.Label - ((Point)VisualTreeHelper.GetOffset(item) + label);
     Slide(item, by);
     if (old.Opacity < 1) Glide(item, OpacityProperty, old.Opacity, 1, Quick);
-    var open = Rect.Intersect(Rect.Offset(old.Open, 0, label - old.Label), size);
-    if (open.IsEmpty) open = new Rect(0, label, size.Width, 0);
+    var open = Rect.Intersect(Rect.Offset(old.Open, label - old.Label), size);
+    if (open.IsEmpty) open = new Rect(0, label.Y, size.Width, 0);
     if (open.Width < size.Width - 2 || open.Height < size.Height - 2) Reveal(item, open, size, () => item.Clip = null, climb + by.Y > 20 ? Smooth : 0);
     if (old.Shape != card.Shape && old.Opacity > 0.1) Haunt(old, -by);
   }
@@ -897,20 +884,13 @@ class Board : Float {
     var point = new System.Windows.Shapes.Ellipse { Width = 34, Height = 34, Fill = Hue(card.Session) };
     Canvas.SetLeft(point, from.X - 2); Canvas.SetTop(point, from.Y + 2);
     flights.Children.Add(point);
-    Slide(point, new Vector(), item.TranslatePoint(new Point(0, label), all) - from, Fly);
+    Slide(point, new Vector(), item.TranslatePoint((Point)label, all) - from, Fly);
     Glide(point, OpacityProperty, 1, 0, Fly, () => flights.Children.Remove(point));
     Glide(item, OpacityProperty, 0, 1, Fly);
-    Reveal(item, new Rect(0, label, 40, Math.Min(40, item.ActualHeight)), new Rect(item.RenderSize), () => item.Clip = null);
+    Reveal(item, new Rect(label.X, label.Y, 40, Math.Min(40, item.ActualHeight)), new Rect(item.RenderSize), () => item.Clip = null);
   }
   bool empty; // 보여 줄 것이 없다
   Card raised; // 답을 펼치느라 맨 위로 올린 카드
-  void Darken(bool on) {
-    if (dim == on) return;
-    dim = on;
-    shade.MinHeight = on ? 0 : shade.ActualHeight; // 걷히는 동안 줄어들지 않게
-    if (on) shade.Visibility = Visibility.Visible;
-    Glide(shade, OpacityProperty, shade.Opacity, on ? 1 : 0, Quick, () => { if (!dim) { shade.Visibility = Visibility.Collapsed; shade.MinHeight = 0; } });
-  }
 
   void Render() {
     var reading = Opened;
@@ -936,7 +916,7 @@ class Board : Float {
       article = null; articleOf = null; peek = null;
       List();
       foreach (var old in was) Haunt(old, new Vector(-24, 0));
-      Darken(false);
+      dim = false;
       Glide(handle, OpacityProperty, handle.Opacity, 0, Quick, () => { if (empty) { ghosts.Children.Clear(); Hide(); } });
       return;
     }
@@ -952,11 +932,10 @@ class Board : Float {
     var cut = false;
     var glance = peek == null || peek.Look == Look.Work ? null : Brief(peek.Follower.Answer, out cut);
     if (cut) glance = null;
-    var dark = full || peek != null && glance == null;
-    Darken(dark);
+    dim = full || peek != null && glance == null;
     // 길게 펼친 답은 화면을 꽉 채우므로 읽는 동안에는 제자리에 둔다.
-    grip.Visibility = dark ? Visibility.Collapsed : Visibility.Visible;
-    reset.Visibility = !dark && moved.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+    grip.Visibility = dim ? Visibility.Collapsed : Visibility.Visible;
+    reset.Visibility = !dim && moved.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
     // 마우스를 올려 펼친 답은 옮기지 않는다. 마우스 밑에서 벗어나면 도로 접힌다.
     var place = full ? new Vector() : moved;
     var climb = open ? shift.Y - place.Y : 0;
@@ -1022,7 +1001,7 @@ class Board : Float {
 
   // 아직 보내지 않은 말, 그리고 짧은 알림
   UIElement Speech(Card card) {
-    var all = new StackPanel { Tag = "above", Margin = new Thickness(0, 10, 0, 0), Background = Touch, HorizontalAlignment = HorizontalAlignment.Left };
+    var all = new StackPanel { Tag = new Vector(), Margin = new Thickness(0, 10, 0, 0), Background = Touch, HorizontalAlignment = HorizontalAlignment.Left };
     all.MouseLeftButtonUp += delegate { card.Dismiss(); };
     if (card.Session != "") all.Children.Add(Gap(Hold(Band(card.Session), Pane(card)), 0, 0, 0, 3));
     if (card.Look == Look.Listen) {
@@ -1116,22 +1095,44 @@ class Board : Float {
   void Advise(Panel all, Card card) {
     var text = card.Follower.Suggest;
     if (text == null) return;
-    var strip = Strip(Ink, 16, 8, Row(Text("추천", 14, Tone(card.Session)), Gap(Lines(text, 17, Fore, 2), 12)));
+    var strip = Strip(Light, 16, 8, Row(Text("추천", 14, Tone(card.Session)), Gap(Lines(text, 17, Fore, 2), 12)));
     strip.HorizontalAlignment = HorizontalAlignment.Left;
     strip.Cursor = Cursors.Hand;
     strip.MouseLeftButtonUp += (s, e) => { e.Handled = true; Taken(text); };
-    all.Children.Add(Gap(strip, 0, 3));
+    all.Children.Add(Gap(strip, 0, 10));
   }
-  // 짧은 답. 화면을 가리지 않는 말풍선 하나
+  static readonly Brush Light = new SolidColorBrush(Color.FromArgb(0x26, 0xFF, 0xFF, 0xFF));
+  // 답변을 담는 창. 맨 위에 이름표와 닫기, 맨 아래에 안내가 있고 그 사이를 받은 것으로 채운다.
+  // 이름표가 다른 자막의 이름표와 세로로 맞게 왼쪽으로 내밀고, 화면 위의 알약에 가리지 않게 조금 내린다.
+  Border Frame(Card card, Panel body, TextBlock more) {
+    var head = new DockPanel { Margin = new Thickness(0, 0, 0, 10) };
+    var cross = Gap(Cross(card), 12, 0, -12);
+    DockPanel.SetDock(cross, Dock.Right);
+    head.Children.Add(cross);
+    var line = Row(Ringed(card), Gap(Clock(card, 15, Dim), 14));
+    if (card.Look == Look.Work) {
+      var now = Gap(Doing(card, 15), 14);
+      now.MaxWidth = 260;
+      line.Children.Add(now);
+    }
+    head.Children.Add(line);
+    body.Children.Insert(0, head);
+    Advise(body, card);
+    var foot = new DockPanel();
+    DockPanel.SetDock(more, Dock.Right);
+    foot.Children.Add(Gap(more, 20));
+    foot.Children.Add(Text(Hint(card), 14, Dim));
+    body.Children.Add(new Border { BorderBrush = Light, BorderThickness = new Thickness(0, 1, 0, 0), Margin = new Thickness(0, 12, 0, 0), Padding = new Thickness(0, 9, 0, 0), Child = foot });
+    return new Border { Background = Plate, BorderBrush = Light, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(22), Padding = new Thickness(20, 14, 20, 13), Child = body,
+      Tag = new Vector(21, 15), Margin = new Thickness(-21, 22, 0, 6), MinWidth = 340, HorizontalAlignment = HorizontalAlignment.Left };
+  }
+  // 짧은 답
   UIElement Note(Card card, string text, bool more) {
-    var all = new StackPanel { Tag = "above", Margin = new Thickness(0, 10, 0, 0), HorizontalAlignment = HorizontalAlignment.Left };
-    all.Children.Add(Gap(Ringed(card), 0, 0, 0, 3));
+    var body = new StackPanel();
     var words = Lines(text, 20, Fore, 8);
     words.FontWeight = FontWeights.SemiBold;
-    all.Children.Add(Strip(Ink, 17, 9, Row(words, Gap(Cross(card), 8, 0, -12))));
-    var hint = Gap(Strip(Ink, 16, 6, Row(Text(more ? "▾ 눌러서 전체 보기" : "", 14, Tone(card.Session)), Gap(Text(Hint(card), 14, Dim), more ? 16 : 0))), 0, 3);
-    Advise(all, card);
-    all.Children.Add(hint);
+    body.Children.Add(words);
+    var all = Frame(card, body, Text(more ? "▾ 눌러서 전체 보기" : "", 14, Tone(card.Session)));
     if (more) {
       all.Cursor = Cursors.Hand;
       all.MouseLeftButtonUp += delegate { card.Full = true; Render(); };
@@ -1142,16 +1143,7 @@ class Board : Float {
   string Hint(Card card) { return card == peek ? "누르면 펼쳐 두기" : "타자를 치면 이어 쓰기  ·  Enter " + (Next(card) == null ? "닫기" : "다음 답변") + (card.Follower.Suggest == null ? "" : "  ·  꾹 누르면 추천 쓰기"); }
   // 답변. 결론이 먼저 크게, 내가 한 말은 끝에 조용히.
   UIElement Article(Card card) {
-    var all = new StackPanel { Tag = "above", Margin = new Thickness(0, 0, 0, 14), Width = Wide + 20, HorizontalAlignment = HorizontalAlignment.Left };
-    var bar = Row(Ringed(card), Gap(Clock(card, 15, Dim), 16));
-    if (card.Look == Look.Work) {
-      var now = Gap(Doing(card, 15), 14);
-      now.MaxWidth = 260;
-      bar.Children.Add(now);
-    }
-    if (card.Look != Look.Work) bar.Children.Add(Gap(Text(Hint(card), 14, Dim), 16));
-    bar.Children.Add(Cross(card));
-    all.Children.Add(Strip(Ink, 0, 0, bar));
+    var all = new StackPanel { Width = Wide + 20 };
     var report = card == peek && card.Look == Look.Work;
     var text = report ? Words(card) : card.Follower.Answer;
     if (article == null || articleOf != card || articleText != text) {
@@ -1164,13 +1156,11 @@ class Board : Float {
       if (latest) article.ScrollToEnd(); else article.ScrollToVerticalOffset(before);
       articleOf = card; articleText = text;
     } else ((Panel)article.Parent).Children.Remove(article);
-    article.MaxHeight = card == peek ? Math.Max(160, Math.Min(Height * 0.6, Height - rest.Top - 200)) : Height * 0.6;
-    all.Children.Add(Gap(article, 0, 12));
+    article.MaxHeight = card == peek ? Math.Max(160, Math.Min(Height * 0.6, Height - rest.Top - 260)) : Height * 0.6;
+    all.Children.Add(article);
     var more = Text("▾ 마우스 휠로 더 보기", 14, Tone(card.Session));
     live.Add(() => more.Visibility = article != null && article.VerticalOffset < article.ScrollableHeight - 1 ? Visibility.Visible : Visibility.Hidden);
-    all.Children.Add(Gap(more, 0, 6));
-    Advise(all, card);
-    return all;
+    return Frame(card, all, more);
   }
 
   // 이 PC에 있는 그림. 누르면 원본이 열린다. 없거나 읽을 수 없으면 null.
