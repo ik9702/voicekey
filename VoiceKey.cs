@@ -1318,7 +1318,7 @@ class App : Form {
     card.Target = next == null ? null : new[] { next.Id.ToString(), next.Session };
     card.Session = next == null ? Slider.NewName : next.Session;
     Board.One.Changed(card);
-    Sound.Name(card.Session);
+    if (hands) Sound.Name(card.Session); // 키로 말할 때는 화면을 보고 있다
   }
   void Discard() {
     recording = Sound.Hush = false; limit.Stop(); hold.Stop();
