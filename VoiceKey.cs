@@ -149,6 +149,8 @@ static class Core {
   }
 
   public const string Narrate = "사용자는 채팅창을 보지 않고 작은 알림창으로 진행 상황만 본다. 도구를 쓰는 일이면 단계가 바뀔 때마다 지금 무엇을 왜 하는지 쉬운 한국어 한 문장으로 먼저 알린다. 코드, 파일 경로, 명령어는 그 문장에 넣지 않는다. 도구의 i 값도 짧은 한국어로 적는다. 마지막 답은 결론 한 문장으로 시작하고, 사용자가 더 읽거나 정할 것이 없으면 그 한 문장으로 끝낸다.";
+  // 음성 에이전트에게만 덧붙인다.
+  const string Spoken = " 너는 음성 전용 에이전트다. 사용자의 말은 받아쓴 것이라 틀린 글자가 있다. 문맥으로 알아듣고, 뜻이 크게 갈릴 때만 한 문장으로 되묻는다. 답은 귀로 들어도 알아듣게 한두 문장으로 하고, 표, 목록, 코드, 링크는 달라고 할 때만 쓴다. 파일 이름, 기호, 숫자는 말하듯 풀어 쓴다. 아는 것은 도구 없이 바로 답한다. 오래 걸릴 일은 무엇을 할지 한 문장으로 먼저 알리고 한다.";
   public static string Home { get { return Settings.Home; } }
   // 한 세션에 연 에이전트들을 구분하는 이름. 탭에 붙인 이름이 있으면 그것이다. SendNew가 연 탭에는 "세션 이름 번호"가 붙어 있다.
   static string Label(Json session, Json tab) {
@@ -156,22 +158,25 @@ static class Core {
     return string.IsNullOrEmpty(own) ? (string)session["name"] : own;
   }
   // target이 null이면 Home 세션의 정해 둔 폴더에, 아니면 그 세션에 그 세션이 쓰는 폴더로 연다.
-  static async Task<Follower> SendNew(string[] target, string text) {
+  // named: 닫혀 있던 기본 에이전트나 음성 에이전트의 이름. 같은 이름으로 다시 연다.
+  static async Task<Follower> SendNew(string[] target, string text, string named = null) {
     var Home = target == null ? Core.Home : Group(target[1]);
     var home = List(Parse(await Tern("ls --json")), "sessions").FirstOrDefault(s => (string)s["name"] == Home);
     var names = home == null ? new List<string>() : List(home, "tabs").SelectMany(t => List(t, "blocks").Select(b => Label(home, t))).ToList();
     var number = Math.Max(2, names.Count(n => n == Home) + 1); // 앞 번호는 원래 있던 에이전트들의 것이다
     while (names.Contains(Home + " " + number)) number++;
-    var asked = target == null && Settings.Ask != "";
-    var name = asked ? Settings.Ask : Home + " " + number;
+    var fixedName = target == null ? named ?? Settings.Ask : "";
+    var asked = fixedName != "";
+    var name = asked ? fixedName : Home + " " + number;
     groups[name] = Home;
+    var spoken = asked && name == Settings.Say;
     text = text.TrimStart('-', '@', ' '); // omp가 옵션이나 파일로 읽지 않게
     var follower = await Task.Run(() => new Follower(name, text));
     // 말에 든 $()나 ;가 명령으로 실행되지 않게 감싸는 일은 Tern이 한다.
     var used = target == null || home == null ? null : List(home, "tabs").SelectMany(t => List(t, "blocks")).Select(b => b["cwd"] as string).FirstOrDefault(Directory.Exists);
     var folder = (used ?? Settings.Folder).TrimEnd('\\');
     if (folder.EndsWith(":")) folder += "\\."; // "C:\"의 끝 \는 뒤 따옴표를 삼킨다
-    var made = (Json)Parse(await Tern("new " + (home == null ? "session" : "tab") + " \"" + Home + "\" --json --cwd \"" + folder + "\" -- omp --append-system-prompt \"" + Narrate + "\" \"" + text + "\""));
+    var made = (Json)Parse(await Tern("new " + (home == null ? "session" : "tab") + " \"" + Home + "\" --json --cwd \"" + folder + "\" -- omp " + (spoken && Settings.Get("sayModel") != "" ? "--model \"" + Settings.Get("sayModel") + "\" " : "") + "--append-system-prompt \"" + Narrate + (spoken ? Spoken : "") + "\" \"" + text + "\""));
     await Tern("rename " + made["block"] + " \"" + follower.Session + "\"");
     var now = Target();
     if (asked) {
@@ -207,7 +212,7 @@ static class Core {
     // Tern을 다시 켜서 ID가 바뀌었으면 이름으로 찾는다.
     var to = agents.FirstOrDefault(a => a.Id.ToString() == target[0])
       ?? agents.FirstOrDefault(a => a.Session == target[1]);
-    if (to == null && target[1] == Settings.Ask) return await SendNew(null, text); // 기본 에이전트를 닫았으면 같은 이름으로 새로 연다
+    if (to == null && target[1] != "" && (target[1] == Settings.Ask || target[1] == Settings.Say)) return await SendNew(null, text, target[1]); // 닫았으면 같은 이름으로 새로 연다
     if (to == null && target[1].StartsWith(Home + " ")) { // 우리가 연 에이전트를 닫았으면 새로 연다
       var now = Target();
       if (now != null && now[0] == target[0]) Choose(null);
@@ -699,7 +704,43 @@ static class Sound {
   static readonly Dictionary<string, byte[]> all = new[] { "start", "sent", "done", "ask" }.ToDictionary(n => n, n => {
     using (var file = typeof(Sound).Assembly.GetManifestResourceStream(n + ".wav")) return new BinaryReader(file).ReadBytes((int)file.Length);
   });
-  public static void Play(string name) { if (!Hush && !Calm.On && Settings.Get("sound") != "off") Task.Run(() => Out(all[name])); }
+  public static void Play(string name) { if (!Hush && !Calm.On && Settings.Get("sound") != "off") Task.Run(() => Out(all[name], () => false)); }
+
+  // 고르는 에이전트의 이름. 말하는 동안에도 낸다. 스피커로 들으면 마이크에 섞일 수 있지만, 이름 한 마디라 말뜻은 바뀌지 않는다.
+  public static void Name(string name) { if (!Calm.On && Settings.Get("sound") != "off") Say(name.Replace('_', ' ')); }
+  // 음성 에이전트가 하는 일과 답. 다른 에이전트의 것은 읽지 않는다.
+  public static void Read(string session, string text) { if (!Hush && !Calm.On && Reads(session)) Say(Plain(text)); }
+  public static void Stop(string session) { if (Reads(session)) Stop(); }
+  public static void Stop() { Interlocked.Increment(ref turn); }
+  static bool Reads(string session) { return session == Settings.Say && session != "" && Settings.Get("read") == "on"; }
+  // 소리로 읽으면 뜻이 없는 것을 뺀다
+  public static string Plain(string text) {
+    text = Regex.Replace(text, @"```.*?(```|$)", " ", RegexOptions.Singleline);
+    text = Regex.Replace(text, @"!?\[([^\]]*)\]\([^)]*\)", "$1");
+    text = Regex.Replace(text, @"https?://\S+", "링크");
+    text = Regex.Replace(text, @"^\s*(#+|[-*•>]|:::.*)\s*", "", RegexOptions.Multiline);
+    return Regex.Replace(Regex.Replace(text, @"[*`|_~]+", " "), @"[ \t]+", " ").Trim();
+  }
+
+  static int turn; // 새로 읽을 것이 생기면 앞의 것은 그만 읽는다
+  // Windows에 든 목소리로 읽는다. 서버의 목소리보다 투박해도 바로 나온다.
+  static void Say(string text) {
+    var mine = Interlocked.Increment(ref turn);
+    if (text == "") return;
+    Task.Run(() => {
+      try {
+        using (var voice = new System.Speech.Synthesis.SpeechSynthesizer()) using (var pcm = new MemoryStream()) {
+          voice.SelectVoiceByHints(System.Speech.Synthesis.VoiceGender.NotSet, System.Speech.Synthesis.VoiceAge.NotSet, 0, new System.Globalization.CultureInfo(Settings.Language));
+          voice.Rate = 2;
+          pcm.Write(Voiced, 0, Voiced.Length);
+          voice.SetOutputToAudioStream(pcm, new System.Speech.AudioFormat.SpeechAudioFormatInfo(16000, System.Speech.AudioFormat.AudioBitsPerSample.Sixteen, System.Speech.AudioFormat.AudioChannel.Mono));
+          voice.Speak(text);
+          if (mine == turn) Out(pcm.ToArray(), () => mine != turn);
+        }
+      } catch (Exception) { } // 목소리가 없는 Windows면 화면에만 나온다
+    });
+  }
+  static readonly byte[] Voiced = new byte[20].Concat(new byte[] { 1, 0, 1, 0, 0x80, 0x3E, 0, 0, 0, 0x7D, 0, 0, 2, 0, 16, 0 }).Concat(new byte[8]).ToArray(); // Out이 읽는 머리말. 16kHz 한 채널
 
   [StructLayout(LayoutKind.Sequential)] public struct Block { public IntPtr Data; public int Length, Recorded; public IntPtr User; public int Flags, Loops; public IntPtr Next, Reserved; }
   [DllImport("winmm.dll")] static extern int waveOutOpen(out IntPtr output, int device, byte[] format, IntPtr callback, IntPtr instance, int flags);
@@ -709,7 +750,7 @@ static class Sound {
   [DllImport("winmm.dll")] static extern int waveOutReset(IntPtr output);
   [DllImport("winmm.dll")] static extern int waveOutClose(IntPtr output);
   // SoundPlayer는 기본 장치로만 낸다. sounds/*.wav는 모두 머리말이 44바이트인 PCM이다.
-  static void Out(byte[] wav) {
+  static void Out(byte[] wav, Func<bool> stop) {
     const int Head = 44;
     var format = new byte[18];
     Array.Copy(wav, 20, format, 0, 16);
@@ -721,7 +762,7 @@ static class Sound {
     Marshal.StructureToPtr(new Block { Data = block + size, Length = length }, block, false);
     waveOutPrepareHeader(output, block, size);
     if (waveOutWrite(output, block, size) == 0)
-      for (var i = 0; i < 100 && (((Block)Marshal.PtrToStructure(block, typeof(Block))).Flags & 1) == 0; i++) Thread.Sleep(30); // 1: 다 냈다. 장치가 빠져도 3초 뒤에는 그만둔다.
+      for (var i = 0; i < 100 + length / 960 && !stop() && (((Block)Marshal.PtrToStructure(block, typeof(Block))).Flags & 1) == 0; i++) Thread.Sleep(30); // 1: 다 냈다. 장치가 빠져도 3초 뒤에는 그만둔다.
     waveOutReset(output);
     waveOutUnprepareHeader(output, block, size);
     waveOutClose(output);
@@ -935,6 +976,7 @@ class Card {
   int life; // 이만큼(ms) 지나면 스스로 닫힌다. 0이면 남는다.
   string answer, suggest;
   string[] steps;
+  string told; // 마지막으로 읽어 준 하는 일
   string helpers = "";
   bool polling;
   readonly bool aside;
@@ -968,6 +1010,7 @@ class Card {
     if (Look == Look.Work && !Follower.Working) return; // 방금 답이 나와 곧 뜬다
     if (Follower.Working) Follower.Answer = null; // 답한 뒤 깨어나 다시 일하는 중이다
     else Follower.Park();
+    Sound.Stop(Session);
     answer = null; steps = Follower.Steps;
     Look = Look.Work; Since = DateTime.MinValue; Full = false;
     Board.One.Parked(this);
@@ -975,6 +1018,7 @@ class Card {
   public void Close() {
     if (Gone) return;
     Gone = true;
+    if (Follower != null) Sound.Stop(Session);
     Board.One.Remove(this);
     if (Closed != null) Closed();
   }
@@ -1006,10 +1050,14 @@ class Card {
     Look = look;
     answer = Follower.Answer;
     if (news) { Full = false; Since = Follower.Working ? DateTime.UtcNow : Follower.Finished; } // 다시 켜서 되살린 옛 답변은 바로 동그라미가 된다
+    var step = steps != Follower.Steps && Follower.Steps.Length > 0 ? Follower.Steps.Last() : "";
     steps = Follower.Steps;
     Board.One.Changed(this);
     if (news) Board.One.Arrived(this);
-    if (news && (DateTime.UtcNow - Follower.Sent - Follower.Took).TotalSeconds < 30) Sound.Play("done"); // 다시 켜서 되살린 옛 답변에는 내지 않는다
+    var fresh = (DateTime.UtcNow - Follower.Sent - Follower.Took).TotalSeconds < 30; // 다시 켜서 되살린 옛 답변에는 소리를 내지 않는다
+    if (news && fresh) Sound.Play("done");
+    if (news && fresh && answer != null) Sound.Read(Session, answer);
+    else if (Follower.Working && step != "" && step != told) Sound.Read(Session, told = step);
   }
 }
 
@@ -1212,12 +1260,15 @@ class App : Form {
     var answering = slider.IsVisible ? slider.Target : Board.One.Reading;
     joining = slider.IsVisible && slider.Writing;
     if (!joining) slider.Shut();
-    var target = prompt.Writing ? prompt.Target : answering ?? Core.Target(); // 답변이 떠 있으면 그 답변에 이어 말하는 것이다
+    var target = prompt.Writing ? prompt.Target
+      : hands && !joining && Settings.Say != "" ? new[] { "", Settings.Say } // 헤드폰으로는 화면을 보지 않고 말하니, 떠 있는 답변과 상관없이 늘 음성 에이전트다
+      : answering ?? Core.Target(); // 답변이 떠 있으면 그 답변에 이어 말하는 것이다
     if (prompt.IsVisible) { Board.One.Topmost = false; Board.One.Topmost = true; } // 질문 창 위로 올린다
     var mine = card = new Card(Look.Listen, target == null ? Slider.NewName : target[1], "듣는 중", (hands ? "헤드폰 버튼을 짧게 누르면 " : "키를 떼면 ") + (joining ? "쓰던 글에 이어 쓰기" : "보내기") + "  ·  Esc 취소", 0) { Target = target };
     mine.Closed += delegate { if (recording && card == mine) Discard(); }; // × 로 닫아도 취소
     Preload(); // ← → 로 고를 목록
     Sound.Play("start");
+    Sound.Stop(); // 읽던 답은 멈춘다
     Sound.Hush = true;
     Preview(mine);
   }
@@ -1253,10 +1304,11 @@ class App : Form {
   void Aim(int step) {
     if (!recording || card == null) return;
     var next = slider.Beside(card.Target, step);
-    if (joining) slider.Pick(next); else Core.Choose(next);
+    if (joining) slider.Pick(next); else if (!hands || Settings.Say == "") Core.Choose(next);
     card.Target = next == null ? null : new[] { next.Id.ToString(), next.Session };
     card.Session = next == null ? Slider.NewName : next.Session;
     Board.One.Changed(card);
+    Sound.Name(card.Session);
   }
   void Discard() {
     recording = Sound.Hush = false; limit.Stop(); hold.Stop();
@@ -1509,6 +1561,7 @@ class KeyHook {
         return (IntPtr)1;
       }
       if (key.Code == Escape && pressed && (held || Waiting)) { cancel(); return (IntPtr)1; }
+      if ((held || send != null) && (key.Code == 0xAE || key.Code == 0xAF)) { if (pressed) side(key.Code == 0xAF ? 1 : -1); return (IntPtr)1; } // 듣는 동안의 볼륨 키
       if (held && (key.Code == 0x25 || key.Code == 0x27)) { if (pressed) side(key.Code == 0x27 ? 1 : -1); return (IntPtr)1; }
       var open = catching;
       if (Catch(ref key, pressed)) { if (!open) write(); return (IntPtr)1; }
