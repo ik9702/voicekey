@@ -213,11 +213,11 @@ class Float : Window {
   protected static Brush Hue(string session) {
     return session == "" || session == Slider.NewName ? Signal : Hues[Shade(session)];
   }
-  // 이름표의 바탕. 같은 색인데 뒤가 조금 비친다.
-  static readonly Brush[] Glasses = Hues.Select(h => { var c = ((SolidColorBrush)h).Color; return Paint(0xD0, c.R, c.G, c.B); }).ToArray();
-  protected static Brush Glass(string session) { return Glasses[Array.IndexOf(Hues, Hue(session))]; }
   // 그 색으로 쓰는 글자. 회청색은 어두운 바탕에서 안 읽혀서 밝힌다.
   static readonly Brush Pale = Paint(255, 0xB4, 0xBF, 0xCF);
+  // 이름표의 바탕. 뒤가 비친다. 회청색은 비치면 검은 이름이 묻혀서 여기서도 밝힌 색을 쓴다.
+  static readonly Brush[] Glasses = Hues.Select((h, i) => { var c = ((SolidColorBrush)(i == 3 ? Pale : h)).Color; return Paint(0x94, c.R, c.G, c.B); }).ToArray();
+  protected static Brush Glass(string session) { return Glasses[Array.IndexOf(Hues, Hue(session))]; }
   protected static Brush Tone(string session) { var hue = Hue(session); return hue == Hues[3] ? Pale : hue; }
   static int Shade(string name) {
     int hue;
