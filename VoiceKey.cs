@@ -875,6 +875,9 @@ class Recorder {
   readonly Stopwatch clock = Stopwatch.StartNew();
   readonly Task queued = Task.FromResult(0); // 다 거는 데 0.2초쯤 걸려서, 처음 2초치만 걸고 나머지는 녹음을 시작해 놓고 뒤에서 건다
   int full, length;
+  public int Start { get; private set; } // 여기부터가 보낼 말이다
+  // 지금까지의 말을 버린다. 마이크를 다시 여는 0.3초 동안 말머리가 잘리지 않게 녹음은 이어 간다.
+  public void Restart() { Start = Length; }
 
   public Recorder(string testWav) {
     if (testWav != null) test = File.ReadAllBytes(testWav);
@@ -940,11 +943,11 @@ class Recorder {
     var best = Enumerable.Range(0, loud.Length - Wide + 1).OrderBy(i => loud.Skip(i).Take(Wide).Sum()).First();
     return from + best * Step + Wide * Step / 2;
   }
-  // 멈추고 녹음한 것 전부를 준다.
+  // 멈추고 보낼 말을 준다.
   public byte[] Stop() {
     queued.Wait();
     waveInStop(input); // 덜 찬 마지막 조각도 넘겨받는다
-    return test ?? Wav(0, Length);
+    return Wav(Start, test != null ? test.Length - 44 : Length);
   }
   public void Close() {
     queued.Wait();
@@ -1284,8 +1287,8 @@ class App : Form {
     if (model == "") return;
     var stop = (previewing = new CancellationTokenSource()).Token;
     var before = ""; // 길어져서 글을 굳힌 앞부분
-    var from = 0; // 아직 굳히지 않은 소리의 시작
-    var done = 0; // 지난번에 받아쓴 끝
+    var from = recorder.Start; // 아직 굳히지 않은 소리의 시작
+    var done = from; // 지난번에 받아쓴 끝
     var rest = 100L; // 받아쓰는 데 걸린 만큼은 쉬어서 서버를 붙잡아 두지 않는다
     for (var cut = false; ;) {
       if (!cut) await Task.Delay((int)rest);
@@ -1318,10 +1321,21 @@ class App : Form {
     }
     var next = slider.Beside(card.Target, step);
     if (joining) slider.Pick(next); else if (!hands || Settings.Say == "") Core.Choose(next);
+    var was = card.Target;
     card.Target = next == null ? null : new[] { next.Id.ToString(), next.Session };
     card.Session = next == null ? Slider.NewName : next.Session;
     Board.One.Changed(card);
     if (hands) Sound.Name(card.Session); // 키로 말할 때는 화면을 보고 있다
+    else if (was == null ? next != null : next == null || was[1] != next.Session || was[0] != "" && was[0] != card.Target[0]) Again();
+  }
+  // 받을 에이전트가 바뀌면 그때까지 한 말은 버리고 처음부터 다시 듣는다.
+  void Again() {
+    recorder.Restart();
+    if (previewing != null) previewing.Cancel();
+    card.Preview = "";
+    Array.Clear(card.Wave, 0, card.Wave.Length);
+    card.Set(Look.Listen, card.State, card.Detail, 0); // 시간도 0부터
+    Preview(card);
   }
   void Discard() {
     recording = Sound.Hush = false; limit.Stop(); hold.Stop();
@@ -1396,7 +1410,7 @@ class App : Form {
       byte[] wav;
       try { wav = recorder.Stop(); } finally { Discard(); }
       mine.Set(Look.Work, "받아쓰는 중…", "", 0);
-      text = await Core.Transcribe(wav);
+      text = wav.Length < 44 + Recorder.Second / 10 ? "" : await Core.Transcribe(wav); // 에이전트를 바꾸자마자 떼면 소리가 거의 없다
       if (text == "") { mine.Set(Look.Error, "들린 말이 없습니다", "", 2000); return; }
       if (join && !mine.Gone) {
         slider.Draft(text);
