@@ -80,8 +80,8 @@ class Float : Window {
     if (done != null) move.Completed += delegate { done(); };
     ((IAnimatable)item).BeginAnimation(what, move);
   }
-  protected static void Reveal(UIElement item, Rect from, Rect to, Action done, int wait = 0) {
-    var clip = new RectangleGeometry(from);
+  protected static void Reveal(UIElement item, Rect from, Rect to, Action done, int wait = 0, double round = 0) {
+    var clip = new RectangleGeometry(from, round, round);
     item.Clip = clip;
     var move = new RectAnimation(from, to, TimeSpan.FromMilliseconds(Smooth)) { EasingFunction = Ease, BeginTime = TimeSpan.FromMilliseconds(wait) };
     move.Completed += delegate { if (item.Clip == clip) done(); };
@@ -428,13 +428,18 @@ class Board : Float {
   readonly Canvas ghosts = new Canvas { Margin = new Thickness(Edge, 26, 0, 0), IsHitTestVisible = false }; // 사라지는 중인 옛 모습
   readonly TranslateTransform shift = new TranslateTransform(); // 잠시 옮겨 둔 만큼
   Vector moved, put; // put: 지금 놓인(또는 미끄러져 가는) 자리. 긴 답을 펼친 동안에는 moved와 다르다.
-  // 오래 일하는 에이전트와 읽고 지나간 답은 화면 위 가운데에 작은 동그라미로 모인다. 에이전트마다 따로 오간다.
-  readonly StackPanel dots = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 4, 0, 0) };
+  // 오래 일하는 에이전트와 읽고 지나간 답은 화면 위 가운데의 검은 알약에 작은 동그라미로 모인다. 에이전트마다 따로 오간다.
+  // 새 답이 있거나 내 답을 기다리는 에이전트는 동그라미 대신 이름이 적힌 조각(news)이 된다.
+  readonly StackPanel dots = new StackPanel { Orientation = Orientation.Horizontal }, news = new StackPanel { Orientation = Orientation.Horizontal };
+  readonly TextBlock count = Text("", 15, Fore);
+  readonly Border pill = new Border { Background = Brushes.Black, CornerRadius = new CornerRadius(19) }; // 폭이 따로 움직이므로 내용을 담지 않고 뒤에 깐다
+  readonly Grid isle = new Grid { Height = 38, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 4, 0, 0), Background = Touch, Visibility = Visibility.Collapsed };
   readonly Dictionary<Card, Grid> round = new Dictionary<Card, Grid>();
   readonly Dictionary<Card, List<Action>> beats = new Dictionary<Card, List<Action>>(); // 동그라미는 다시 그리지 않으므로 바뀌는 것도 따로 둔다
   readonly Canvas flights = new Canvas { IsHitTestVisible = false }; // 동그라미에서 카드로 날아가는 중인 점
-  readonly StackPanel tip = new StackPanel { HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 44, 0, 0), IsHitTestVisible = false };
-  Card tipped; // 마우스를 올린 동그라미
+  readonly StackPanel tip = new StackPanel { HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 4, 0, 0) };
+  bool listed; // 알약에 마우스를 올려 목록으로 펼쳤다
+  DateTime turned; // 마지막으로 마우스의 자리와 펼친 상태가 맞았던 때
   const int Fly = 380;
   readonly Grid all = new Grid();
   Border grip, hide, reset;
@@ -472,7 +477,9 @@ class Board : Float {
     root.Children.Add(column);
     root.Children.Add(ghosts);
     root.RenderTransform = shift;
-    foreach (var layer in new UIElement[] { root, flights, dots, tip }) all.Children.Add(layer);
+    isle.Children.Add(pill);
+    isle.Children.Add(Gap(Row(dots, count, news), 5, 0, 5));
+    foreach (var layer in new UIElement[] { root, flights, isle, tip }) all.Children.Add(layer);
     Content = all;
     timer.Tick += delegate { Tick(); };
     Chase(false, () => {
@@ -656,13 +663,16 @@ class Board : Float {
     if (ticks++ % 12 == 0) foreach (var card in cards.ToArray()) card.Poll();
     foreach (var update in live.Concat(beats.Values.SelectMany(b => b)).ToArray()) update();
     if (cards.Any(c => Folded(c) != c.Drawn || c.Telling != c.Said && !c.Drawn)) Render();
+    Settle();
     if (!IsVisible) return;
-    var on = round.Where(d => d.Value.IsMouseOver).Select(d => d.Key).FirstOrDefault();
-    if (on != tipped) { tipped = on; Hint(); if (on != null) { Glide(tip, OpacityProperty, 0, 1, Quick); Slide(tip, new Vector(0, -6)); } }
     var cursor = Forms.Cursor.Position;
     var at = PointFromScreen(new Point(cursor.X, cursor.Y));
     // IsMouseOver는 카드가 가만히 있는 마우스 밑으로 왔을 때를 놓친다
-    Hover(WindowFromPoint(cursor) == new WindowInteropHelper(this).Handle ? drawn.Where(d => Area(d.Value).Contains(at)).Select(d => d.Key).FirstOrDefault() : null, at);
+    var mine = WindowFromPoint(cursor) == new WindowInteropHelper(this).Handle;
+    var on = mine && isle.IsVisible && Area(listed ? (UIElement)tip : isle).Contains(at);
+    if (on == listed) turned = DateTime.UtcNow;
+    else if ((DateTime.UtcNow - turned).TotalMilliseconds >= (on ? DwellMs / 2 : DwellMs)) Unfold(on);
+    Hover(mine && !on && !listed ? drawn.Where(d => Area(d.Value).Contains(at)).Select(d => d.Key).FirstOrDefault() : null, at);
   }
   [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(System.Drawing.Point point);
   // 답이나 진행 상황이 줄어 있는 카드에 마우스를 올리면 전체를 펼치고, 치우면 되돌린다. 긴 답을 펼쳐 읽는 중에는 다른 카드를 펼치지 않는다.
@@ -727,51 +737,109 @@ class Board : Float {
       return mine != null && (mine.Look == Look.Work || mine.Unread) ? Feeling(mine) : state == "waiting_input" ? Mood.Ask : state == "working" ? Mood.Work : Mood.None;
     }, () => { var mine = card(); return mine == null ? 0 : mine.Follower.Helpers.Length; }, live));
   }
+  // 알약에서 이름으로 보여 줄 에이전트인가. 펼쳐서 보여 준 답도 접힌 뒤 1분쯤은 이름으로 남는다.
+  static bool Fresh(Card card) { return card.Look != Look.Work ? card.Unread || card.Age < Card.Rest + 60 : Feeling(card) == Mood.Ask; }
+  // 동그라미와 이름 조각을 제자리에 나누어 놓고, 알약의 폭을 부드럽게 맞춘다
+  void Settle() {
+    var wide = isle.Visibility == Visibility.Visible ? pill.ActualWidth : 38;
+    var changed = false;
+    foreach (var side in new[] { dots, news }) {
+      var want = cards.Where(c => round.ContainsKey(c) && Fresh(c) == (side == news)).Select(c => round[c]).ToArray();
+      if (want.SequenceEqual(side.Children.Cast<Grid>())) continue;
+      changed = true;
+      side.Children.Clear();
+      foreach (var dot in want) {
+        if (dot.Parent != null) ((Panel)dot.Parent).Children.Remove(dot);
+        dot.Children[0].Visibility = side == dots ? Visibility.Visible : Visibility.Collapsed;
+        dot.Children[1].Visibility = side == news ? Visibility.Visible : Visibility.Collapsed;
+        dot.Margin = new Thickness(side == news ? 6 : side.Children.Count > 0 ? -7 : 0, 0, 0, 0);
+        side.Children.Add(dot);
+      }
+    }
+    var busy = round.Keys.Count(c => !Fresh(c) && c.Look == Look.Work);
+    var text = dots.Children.Count == 0 ? "" : busy > 0 ? busy + "명 작업 중" : dots.Children.Count + "명 끝남";
+    if (text != count.Text) { count.Text = text; count.Margin = new Thickness(text == "" ? 0 : 8, 0, text == "" ? 0 : 8, 0); changed = true; }
+    if (!changed) return;
+    isle.Visibility = round.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+    var row = (UIElement)isle.Children[1];
+    row.Measure(new Size(double.PositiveInfinity, 38));
+    if (IsVisible && round.Count > 0) Glide(pill, WidthProperty, wide, row.DesiredSize.Width, Smooth, () => { pill.BeginAnimation(WidthProperty, null); pill.Width = double.NaN; });
+    List();
+  }
+  // 알약에 들어가는 에이전트 하나. 첫째 자식이 동그라미, 둘째가 이름 조각이다.
   Grid Dot(Card card) {
-    var hue = Hue(card.Session);
-    var number = Regex.Match(card.Session, @" (\d+)$").Groups[1].Value; // 같은 세션의 둘째부터
-    var letter = card.Session.Substring(0, 1).ToUpperInvariant() + number;
-    var sign = Text(letter, 12, Dark, true);
-    sign.HorizontalAlignment = HorizontalAlignment.Center;
-    var badge = new System.Windows.Shapes.Ellipse { Width = 9, Height = 9, Fill = Fore, Stroke = Dark, StrokeThickness = 1.5, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 1, 1, 0) };
     var beat = beats[card] = new List<Action>();
-    var ring = Ring(28, 2.5, hue, false, () => Feeling(card), () => card.Follower.Helpers.Length, beat);
-    ring.HorizontalAlignment = HorizontalAlignment.Center;
-    Action update = () => {
-      var mood = Feeling(card);
-      sign.Text = mood == Mood.Ask ? "?" : mood == Mood.Done ? "✓" : letter;
-      sign.FontSize = sign.Text.Length > 1 ? 10 : 12;
-      badge.Visibility = card.Unread ? Visibility.Visible : Visibility.Collapsed;
-    };
+    var name = Text("", 15, Dark, true);
+    name.MaxWidth = 180;
+    Action update = () => name.Text = (Feeling(card) == Mood.Ask ? "? " : "✓ ") + card.Session;
     update();
     beat.Add(update);
-    var dot = new Grid { Width = 40, Height = 38, Background = Touch, Cursor = Cursors.Hand };
-    dot.Children.Add(new System.Windows.Shapes.Ellipse { Width = 34, Height = 34, Fill = Ink }); // 밝은 화면 위에서도 고리가 보이게
-    dot.Children.Add(ring);
-    dot.Children.Add(new System.Windows.Shapes.Ellipse { Width = 20, Height = 20, Fill = hue });
-    dot.Children.Add(sign); dot.Children.Add(badge);
+    var dot = new Grid { Height = 38, Background = Touch, Cursor = Cursors.Hand };
+    dot.Children.Add(Face(card, beat));
+    dot.Children.Add(new Border { Background = Hue(card.Session), CornerRadius = new CornerRadius(13), Height = 26, Padding = new Thickness(12, 0, 12, 0), Child = name, Visibility = Visibility.Collapsed });
     System.Windows.Automation.AutomationProperties.SetName(dot, card.Session);
     dot.MouseLeftButtonUp += delegate { Select(card); };
     Hold(dot, () => Pane(card));
     return dot;
   }
-  // 동그라미에 마우스를 올리면 그 아래에 이름과 하는 일을 보여 준다
-  void Hint() {
+  Grid Face(Card card, List<Action> beat) {
+    var hue = Hue(card.Session);
+    var number = Regex.Match(card.Session, @" (\d+)$").Groups[1].Value; // 같은 세션의 둘째부터
+    var letter = card.Session.Substring(0, 1).ToUpperInvariant() + number;
+    var sign = Text(letter, 12, Dark, true);
+    sign.HorizontalAlignment = HorizontalAlignment.Center;
+    var ring = Ring(25, 2.5, hue, false, () => Feeling(card), () => card.Follower.Helpers.Length, beat);
+    ring.HorizontalAlignment = HorizontalAlignment.Center;
+    Action update = () => {
+      var mood = Feeling(card);
+      sign.Text = mood == Mood.Ask ? "?" : mood == Mood.Done ? "✓" : letter;
+      sign.FontSize = sign.Text.Length > 1 ? 9.5 : 11;
+    };
+    update();
+    beat.Add(update);
+    var face = new Grid { Width = 30, Height = 38 };
+    face.Children.Add(new System.Windows.Shapes.Ellipse { Width = 30, Height = 30, Fill = Brushes.Black }); // 겹친 앞의 동그라미와 구별되게
+    face.Children.Add(ring);
+    face.Children.Add(new System.Windows.Shapes.Ellipse { Width = 18, Height = 18, Fill = hue });
+    face.Children.Add(sign);
+    return face;
+  }
+  // 알약이 목록으로 자라고, 마우스가 나가면 도로 줄어든다
+  void Unfold(bool on) {
+    var small = new Rect((tip.ActualWidth - pill.ActualWidth) / 2, 0, pill.ActualWidth, 38);
+    listed = on;
+    if (!on && Motion) { Reveal(tip, new Rect(tip.RenderSize), small, () => { tip.Clip = null; List(); }, 0, 19); return; }
+    List();
+    if (!on || !Motion) return;
+    UpdateLayout();
+    small.X = (tip.ActualWidth - small.Width) / 2;
+    Reveal(tip, small, new Rect(tip.RenderSize), () => tip.Clip = null, 0, 19);
+  }
+  // 알약에 마우스를 올리면 에이전트마다 한 줄씩 이름과 하는 일을 보여 준다. 새 소식이 위에 온다.
+  void List() {
     tip.Children.Clear();
-    if (tipped == null || !round.ContainsKey(tipped)) { tipped = null; return; }
-    var card = tipped;
-    var line = Row(Ringed(card));
-    bool more;
-    var words = card.Look == Look.Work ? Doing(card, 16) : Text((Brief(card.Follower.Answer, out more) ?? "긴 답변입니다").Split('\n')[0], 16, Fore);
-    words.MaxWidth = 460;
-    line.Children.Add(Gap(words, 16)); line.Children.Add(Gap(Clock(card, 14, Dim), 16, 0, 16));
-    var strip = Strip(Ink, 0, 0, line);
-    strip.HorizontalAlignment = HorizontalAlignment.Center;
-    tip.Children.Add(strip);
-    if (card.Follower.Helpers.Length == 0) return;
-    var team = Strip(Ink, 16, 9, Team(card));
-    team.HorizontalAlignment = HorizontalAlignment.Center;
-    tip.Children.Add(Gap(team, 0, 3));
+    if (round.Count == 0) listed = false;
+    if (!listed) tip.Clip = null;
+    isle.Opacity = listed ? 0 : 1;
+    if (!listed) return;
+    int busy = round.Keys.Count(c => c.Look == Look.Work), done = round.Count - busy;
+    var rows = new StackPanel();
+    rows.Children.Add(Gap(Text(string.Join("  ·  ", new[] { busy > 0 ? "작업 중 " + busy : null, done > 0 ? "끝남 " + done : null }.Where(t => t != null)), 15, Dim), 4, 0, 0, 2));
+    foreach (var each in cards.Where(round.ContainsKey).OrderBy(c => !Fresh(c))) {
+      var card = each;
+      bool more;
+      var name = Text(card.Session, 16, Tone(card.Session), true);
+      name.MaxWidth = 200;
+      var line = new DockPanel { Height = 38, Background = Touch, Cursor = Cursors.Hand };
+      var clock = Gap(Clock(card, 15, Dim), 12);
+      DockPanel.SetDock(clock, Dock.Right);
+      foreach (var part in new UIElement[] { clock, Face(card, live), Gap(name, 10, 0, 10), card.Look == Look.Work ? Doing(card, 15) : Text((Brief(card.Follower.Answer, out more) ?? "긴 답변입니다").Split('\n')[0], 15, Fore) }) line.Children.Add(part);
+      line.MouseLeftButtonUp += delegate { listed = false; turned = DateTime.MaxValue; Select(card); List(); }; // 마우스가 나갔다 와야 다시 펼친다
+      Hold(line, () => Pane(card));
+      rows.Children.Add(Feel(line));
+      if (card.Follower.Helpers.Length > 0) rows.Children.Add(Gap(Team(card), 40, 0, 0, 6));
+    }
+    tip.Children.Add(new Border { Background = Brushes.Black, CornerRadius = new CornerRadius(28), Padding = new Thickness(18, 13, 18, 11), Width = Math.Max(470, pill.ActualWidth), Child = rows });
   }
   // 일하고 있는 하위 에이전트마다 한 줄
   StackPanel Team(Card card) {
@@ -824,7 +892,7 @@ class Board : Float {
   void Launch(Point from, Card card, FrameworkElement item) {
     var label = Label(item);
     var point = new System.Windows.Shapes.Ellipse { Width = 34, Height = 34, Fill = Hue(card.Session) };
-    Canvas.SetLeft(point, from.X + 3); Canvas.SetTop(point, from.Y + 2);
+    Canvas.SetLeft(point, from.X - 2); Canvas.SetTop(point, from.Y + 2);
     flights.Children.Add(point);
     Slide(point, new Vector(), item.TranslatePoint(new Point(0, label), all) - from, Fly);
     Glide(point, OpacityProperty, 1, 0, Fly, () => flights.Children.Remove(point));
@@ -855,14 +923,15 @@ class Board : Float {
     // 같은 에이전트에게 말하는 동안에는 앞의 카드를 가려서 이름표가 둘이 되지 않게 한다. 취소하면 다시 나온다. 방해금지 중에는 내가 방금 한 일만 보인다.
     var present = cards.Where(c => c.Follower == null || !Calm.On && !cards.Any(n => n.Follower == null && n.Session == c.Session)).ToArray();
     var shown = present.Where(c => !c.Drawn).ToArray();
-    foreach (var gone in round.Keys.Where(c => !c.Drawn || !present.Contains(c)).ToArray()) { dots.Children.Remove(round[gone]); round.Remove(gone); beats.Remove(gone); }
+    foreach (var gone in round.Keys.Where(c => !c.Drawn || !present.Contains(c)).ToArray()) { round.Remove(gone); beats.Remove(gone); }
     var small = present.Where(c => c.Drawn).ToArray();
-    for (var i = 0; i < small.Length; i++) if (!round.ContainsKey(small[i])) dots.Children.Insert(i, round[small[i]] = Dot(small[i]));
+    foreach (var card in small) if (!round.ContainsKey(card)) round[card] = Dot(card);
+    Settle();
     empty = present.Length == 0;
     if (cards.Count == 0) timer.Stop();
     if (empty) {
       article = null; articleOf = null; peek = null;
-      Hint();
+      List();
       foreach (var old in was) Haunt(old, new Vector(-24, 0));
       Darken(false);
       Glide(handle, OpacityProperty, handle.Opacity, 0, Quick, () => { if (empty) { ghosts.Children.Clear(); Hide(); } });
@@ -908,7 +977,7 @@ class Board : Float {
     }
     handle.Visibility = shown.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
     if (!seen) { ghosts.Children.Clear(); Fit(); Show(); }
-    Hint();
+    List();
     if (handle.Opacity < 1 || !seen) Glide(handle, OpacityProperty, seen ? handle.Opacity : 0, 1, Smooth);
     if (!Motion) return;
     UpdateLayout(); // 새 자리를 알아야 옛 자리에서 이어 갈 수 있다
