@@ -20,7 +20,7 @@ using Forms = System.Windows.Forms;
 // 작업 영역 전체를 덮는 투명한 창. 그린 곳만 보이고 눌리며, 나머지는 뒤의 프로그램으로 통과한다.
 class Float : Window {
   // 글자 뒤의 바탕. 설정에서 투명도를 바꾸면 떠 있는 것까지 바로 바뀌게 얼리지 않는다.
-  protected static readonly Brush Ink = new SolidColorBrush(Color.FromArgb(0xF7, 0x1F, 0x35, 0x5C));
+  protected static readonly Brush Ink = new SolidColorBrush(Color.FromArgb(0xF7, 0, 0, 0));
   protected static readonly LinearGradientBrush Veil = new LinearGradientBrush { StartPoint = new Point(0, 0), EndPoint = new Point(1, 0) };
   public static int Solid { get { return int.Parse(Settings.Get("solid", "100")); } }
   // 답변은 오래 읽는 글이라 그 바탕은 자막보다 훨씬 덜 비치게 한다.
@@ -459,9 +459,9 @@ class Board : Float {
 
   Board() : base(false) {
     // 답을 펼쳤을 때 글자 뒤에 깔리는 그늘. 흰 화면 위에서도 읽혀야 한다.
-    Veil.GradientStops.Add(new GradientStop(Color.FromArgb(0xF2, 0x0D, 0x15, 0x1E), 0));
-    Veil.GradientStops.Add(new GradientStop(Color.FromArgb(0xEA, 0x0D, 0x15, 0x1E), 0.72));
-    Veil.GradientStops.Add(new GradientStop(Color.FromArgb(0, 0x0D, 0x15, 0x1E), 1));
+    Veil.GradientStops.Add(new GradientStop(Color.FromArgb(0xF2, 0, 0, 0), 0));
+    Veil.GradientStops.Add(new GradientStop(Color.FromArgb(0xEA, 0, 0, 0), 0.72));
+    Veil.GradientStops.Add(new GradientStop(Color.FromArgb(0, 0, 0, 0), 1));
     shade.Background = Veil;
     Thin(Solid);
     var fade = new LinearGradientBrush { StartPoint = new Point(0, 0), EndPoint = new Point(0, 60), MappingMode = BrushMappingMode.Absolute };
