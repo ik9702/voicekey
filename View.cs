@@ -215,8 +215,8 @@ class Float : Window {
   }
   // 그 색으로 쓰는 글자. 회청색은 어두운 바탕에서 안 읽혀서 밝힌다.
   static readonly Brush Pale = Paint(255, 0xB4, 0xBF, 0xCF);
-  // 이름표의 바탕. 뒤가 비친다. 회청색은 비치면 검은 이름이 묻혀서 여기서도 밝힌 색을 쓴다.
-  static readonly Brush[] Glasses = Hues.Select((h, i) => { var c = ((SolidColorBrush)(i == 3 ? Pale : h)).Color; return Paint(0x94, c.R, c.G, c.B); }).ToArray();
+  // 이름표의 바탕. 뒤가 비친다. 흰 이름이 읽히게 같은 색조로 어둡게 한다. 회청색은 이미 어둡다.
+  static readonly Brush[] Glasses = Hues.Select((h, i) => { var c = ((SolidColorBrush)h).Color; var deep = i == 3 ? 1 : 0.72; return Paint(0xB0, (byte)(c.R * deep), (byte)(c.G * deep), (byte)(c.B * deep)); }).ToArray();
   protected static Brush Glass(string session) { return Glasses[Array.IndexOf(Hues, Hue(session))]; }
   protected static Brush Tone(string session) { var hue = Hue(session); return hue == Hues[3] ? Pale : hue; }
   static int Shade(string name) {
@@ -230,7 +230,10 @@ class Float : Window {
   }
   // 이름표. 어디서나 같은 크기다. 양옆 여백은 고리가 들어갈 만큼이라 고리가 생겨도 폭이 그대로다.
   protected static Border Band(string name, bool plain = false) {
-    var band = Strip(plain ? Touch : Glass(name), 28, 0, Text(name, 20, plain ? Tone(name) : Dark, true));
+    var text = Text(name, 20, plain ? Tone(name) : Fore);
+    text.FontWeight = FontWeights.Black;
+    if (!plain) text.Effect = new System.Windows.Media.Effects.DropShadowEffect { BlurRadius = 5, ShadowDepth = 0, Opacity = 0.55 }; // 밝은 화면이 비칠 때
+    var band = Strip(plain ? Touch : Glass(name), 28, 0, text);
     band.Height = 40;
     return band;
   }
@@ -727,7 +730,7 @@ class Board : Float {
   static Mood Feeling(Card card) {
     return card.Look != Look.Work ? Mood.Done : card.Follower.Status.StartsWith("질문") || Prompt.Asks(card.Session) ? Mood.Ask : card.Follower.Waits ? Mood.Wait : Mood.Work;
   }
-  Border Ringed(Card card) { return Ringed(Hold(Band(card.Session), Pane(card)), Ring(15, 2.5, Dark, true, () => Feeling(card), () => card.Follower.Helpers.Length, live)); }
+  Border Ringed(Card card) { return Ringed(Hold(Band(card.Session), Pane(card)), Ring(15, 2.5, Fore, true, () => Feeling(card), () => card.Follower.Helpers.Length, live)); }
   // 고르는 창의 이름표에 붙는 고리. 여기 떠 있지 않은 에이전트는 Tern이 알려 준 상태만 안다.
   protected internal Border Ringed(Border band, Agent agent, Brush color, List<Action> live) {
     Func<Card> card = () => cards.FirstOrDefault(c => c.Follower != null && c.Session == agent.Session);
@@ -1342,7 +1345,7 @@ class Slider : Float {
         var tab = Hold(Band(name, i != at), opens ? null : new[] { items[i].Id.ToString(), name });
         if (i != at && opens) ((TextBlock)tab.Child).Foreground = Fore;
         if (items[i] != null && opens) ((TextBlock)tab.Child).Text = "+ 새 에이전트";
-        if (!opens) Board.One.Ringed(tab, items[i], i == at ? Dark : Tone(name), live);
+        if (!opens) Board.One.Ringed(tab, items[i], i == at ? Fore : Tone(name), live);
         if (IsVisible && lit != at && (i == at || i == lit)) { tab.Background = i == at ? Touch : Glass(name); Tint(tab, i == at ? Glass(name) : Touch); }
         if (i != at) Feel(tab);
         tab.Cursor = Cursors.Hand;
