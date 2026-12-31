@@ -24,6 +24,10 @@ class Float : Window {
   protected static readonly LinearGradientBrush Veil = new LinearGradientBrush { StartPoint = new Point(0, 0), EndPoint = new Point(1, 0) };
   public static int Solid { get { return int.Parse(Settings.Get("solid", "100")); } }
   protected static void Thin(int percent) { Ink.Opacity = Veil.Opacity = percent / 100.0; }
+  // 고른 글꼴에 없는 글자는 Windows의 기본 글꼴로 나온다. 떠 있는 창까지 바로 바뀐다. 창은 모두 켤 때 한 번만 만든다.
+  static readonly List<Float> windows = new List<Float>();
+  protected static FontFamily Face(string name) { return new FontFamily((name == "" ? "" : name + ", ") + "Segoe UI, Malgun Gothic"); }
+  protected static void Dress(string name) { var face = Face(name); foreach (var window in windows) window.FontFamily = face; }
   protected static readonly Brush Signal = Paint(255, 0xFF, 0xDA, 0x54), Fore = Paint(255, 0xFC, 0xFB, 0xF7),
     Dim = Paint(255, 0xC7, 0xCD, 0xD2), Dark = Paint(255, 0x14, 0x17, 0x1A), Gray = Paint(255, 0x67, 0x76, 0x81), Touch = Paint(1, 0, 0, 0);
   protected const double Edge = 48, Wide = 660; // 왼쪽 여백, 글이 차지하는 최대 폭
@@ -34,7 +38,8 @@ class Float : Window {
     WindowStyle = WindowStyle.None; AllowsTransparency = true; Background = Brushes.Transparent; ResizeMode = ResizeMode.NoResize;
     ShowInTaskbar = false; ShowActivated = active; Topmost = true; UseLayoutRounding = true;
     WindowStartupLocation = WindowStartupLocation.Manual;
-    FontFamily = new FontFamily("Segoe UI, Malgun Gothic");
+    FontFamily = Face(Settings.Get("font"));
+    windows.Add(this);
     PreviewMouseLeftButtonDown += delegate { visited = false; };
     PreviewMouseLeftButtonUp += (s, e) => { if (pressing != null) pressing.Stop(); if (visited) { visited = false; e.Handled = true; } }; // 꾹 누른 것은 누르기로 치지 않는다
   }

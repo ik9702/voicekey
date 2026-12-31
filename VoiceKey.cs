@@ -29,9 +29,9 @@ static class Core {
   static readonly string TargetFile = Path.Combine(Application.StartupPath, "target.txt"); // "블록ID<탭>세션 이름"
   static readonly HttpClient Http = new HttpClient { Timeout = TimeSpan.FromSeconds(60) };
 
-  // null이면 기본 에이전트(Settings.Ask)에게 보낸다. 정해 두지 않았으면 Home 세션에 새 에이전트를 열어 거기로 보내고, 그 에이전트가 고른 것이 된다.
+  // 고른 에이전트. 기본 에이전트를 정해 두었으면 마지막에 말을 건 에이전트이기도 하다(Use). null이면 기본 에이전트(Settings.Ask)에게 보낸다. 정해 두지 않았으면 Home 세션에 새 에이전트를 열어 거기로 보내고, 그 에이전트가 고른 것이 된다.
   public static string[] Target() {
-    var parts = File.Exists(TargetFile) ? File.ReadAllText(TargetFile).Trim().Split('\t') : new string[0];
+    var parts = File.Exists(TargetFile) ? File.ReadAllText(TargetFile).Split('\t') : new string[0];
     return parts.Length == 2 ? parts : null;
   }
   // 세션마다 맨 끝에 있는 "새 에이전트" 칸. 블록 ID가 0이고 이름은 세션 이름 뒤에 이것을 붙인다.
@@ -56,6 +56,9 @@ static class Core {
     if (used.TryGetValue(session, out before) && before >= when.Ticks) return;
     used[session] = when.Ticks;
     File.WriteAllLines(UsedFile, used.Select(u => u.Value + "\t" + u.Key));
+    // 다음에 키를 누르면 여기로 간다. 음성 에이전트는 헤드폰으로 말할 때의 것이라 뺀다.
+    if (Settings.Ask == "" || session == Settings.Say || used.Any(u => u.Key != Settings.Say && u.Value > when.Ticks)) return;
+    if (session == Settings.Ask) File.Delete(TargetFile); else File.WriteAllText(TargetFile, "\t" + session);
   }
   // 마지막에 쓴 세션부터, 한 세션 안에서도 마지막에 쓴 에이전트부터. "새 세션"은 맨 앞, "새 에이전트" 칸은 그 세션의 맨 끝이다.
   public static List<Agent> Recent(List<Agent> agents) {
@@ -1371,7 +1374,13 @@ class App : Form {
     try { await List(); }
     catch (Exception error) { slider.Shut(); Fail(null, error, null); }
   }
-  async Task List() { slider.Fill(Core.Choices(await Core.Agents())); }
+  async Task List() {
+    var all = Core.Choices(await Core.Agents());
+    Func<string[], bool> closed = t => Settings.Ask != "" && t != null && !all.Any(a => a != null && a.Session == t[1]);
+    if (closed(Core.Target())) Core.Choose(null);
+    slider.Fill(all);
+    if (recording && card != null && !hands && !joining && closed(card.Target)) { card.Target = null; card.Session = Slider.NewName; Board.One.Changed(card); } // 마지막에 말한 에이전트를 그새 닫았다
+  }
   // 켜자마자 읽어 두면 처음 열 때부터 고를 수 있다. Tern이 아직 꺼져 있으면 열 때 다시 읽는다.
   async void Preload() { try { await List(); } catch (Exception) { } }
 
@@ -1428,7 +1437,6 @@ class App : Form {
   static async void Deliver(Card mine, string text) {
     try {
       mine.Set(Look.Work, "보내는 중…", text, 0);
-      if (Settings.Ask != "" && Core.Target() != null) Core.Choose(null); // 다른 에이전트를 고른 것은 한 번만이다
       var follower = await Core.Send(mine.Target, text);
       if (Core.Opens(mine.Target)) mine.Target = null; // 이어서 하는 말은 방금 연 에이전트가 이름으로 받는다
       Sound.Play("sent");

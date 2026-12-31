@@ -154,7 +154,8 @@ class Setup : Float {
   readonly CheckBox sound = new CheckBox { Content = "효과음 내기", FontSize = 16, Foreground = Fore, Margin = new Thickness(0, 8, 0, 0) };
   readonly CheckBox read = new CheckBox { Content = "음성 에이전트가 하는 일과 답변을 소리로 읽기", FontSize = 16, Foreground = Fore, Margin = new Thickness(0, 12, 0, 0) };
   readonly CheckBox headset = new CheckBox { Content = "블루투스 헤드폰 버튼을 길게 눌러 말하기", FontSize = 16, Foreground = Fore, Margin = new Thickness(0, 14, 0, 0) };
-  readonly ComboBox mic = new ComboBox { FontSize = 15, Padding = new Thickness(8, 5, 8, 5) }, speaker = new ComboBox { FontSize = 15, Padding = new Thickness(8, 5, 8, 5) };
+  readonly ComboBox mic = new ComboBox { FontSize = 15, Padding = new Thickness(8, 5, 8, 5) }, speaker = new ComboBox { FontSize = 15, Padding = new Thickness(8, 5, 8, 5) },
+    font = new ComboBox { FontSize = 15, Padding = new Thickness(8, 5, 8, 5), DisplayMemberPath = "Value", SelectedValuePath = "Key" };
   readonly RadioButton tern = Choice("Tern에서 도는 에이전트에게 보내기"), direct = Choice("Tern 없이 omp를 직접 실행하기"), claude = Choice("Tern 없이 Claude Code를 직접 실행하기");
   readonly System.Windows.Controls.Slider rest = new System.Windows.Controls.Slider { Minimum = 3, Maximum = 60, TickFrequency = 1, IsSnapToTickEnabled = true, SmallChange = 1, LargeChange = 5, Margin = new Thickness(0, 6, 0, 8) };
   readonly System.Windows.Controls.Slider solid = new System.Windows.Controls.Slider { Minimum = 20, Maximum = 100, TickFrequency = 5, IsSnapToTickEnabled = true, SmallChange = 5, LargeChange = 10, Margin = new Thickness(0, 6, 0, 8) };
@@ -190,6 +191,8 @@ class Setup : Float {
     tern.Checked += delegate { session.Visibility = Visibility.Visible; Appear(session, 0, -8); Missing(); };
     foreach (var choice in new[] { direct, claude }) choice.Checked += delegate { session.Visibility = Visibility.Collapsed; Missing(); };
     all.Children.Add(Gap(Text("자막", 17, Fore, true), 0, 22));
+    Add(all, "글꼴", font);
+    font.SelectionChanged += delegate { if (font.SelectedItem != null) Dress(((KeyValuePair<string, string>)font.SelectedItem).Key); };
     var amount = Text("", 13, Dim);
     solid.ValueChanged += delegate { Thin((int)solid.Value); amount.Text = "바탕 진하기 " + (int)solid.Value + "%  ·  왼쪽으로 갈수록 뒤가 비칩니다"; };
     System.Windows.Automation.AutomationProperties.SetName(solid, "바탕 진하기");
@@ -214,6 +217,21 @@ class Setup : Float {
       Child = new ScrollViewer { Content = all, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, MaxHeight = SystemParameters.WorkArea.Height - 40, Focusable = false } };
     MouseLeftButtonDown += (s, e) => { if (e.ButtonState == MouseButtonState.Pressed) DragMove(); };
     PreviewKeyDown += (s, e) => { if (e.Key == Key.Escape) { Shut(); e.Handled = true; } };
+  }
+  // 한글이 든 글꼴. 이름은 Windows의 언어로 보여 준다.
+  static List<KeyValuePair<string, string>> fonts;
+  static List<KeyValuePair<string, string>> Fonts() {
+    var here = System.Windows.Markup.XmlLanguage.GetLanguage(System.Globalization.CultureInfo.CurrentUICulture.Name);
+    var found = new List<KeyValuePair<string, string>>();
+    foreach (var family in System.Windows.Media.Fonts.SystemFontFamilies) {
+      try {
+        GlyphTypeface glyphs;
+        string name;
+        if (!new Typeface(family, FontStyles.Normal, FontWeights.Normal, FontStretches.Normal).TryGetGlyphTypeface(out glyphs) || !glyphs.CharacterToGlyphMap.ContainsKey('가')) continue;
+        found.Add(new KeyValuePair<string, string>(family.Source, family.FamilyNames.TryGetValue(here, out name) ? name : family.Source));
+      } catch (Exception) { } // 망가진 글꼴 파일
+    }
+    return new[] { new KeyValuePair<string, string>("", "기본 (Segoe UI, 맑은 고딕)") }.Concat(found.OrderBy(f => f.Value, StringComparer.CurrentCulture)).ToList();
   }
   static void List(ComboBox box, bool mic) { box.ItemsSource = Audio.All(mic); box.SelectedItem = box.Items.Cast<Audio>().First(a => a.Id == Settings.Get(Audio.Key(mic))); }
   static void Keep(ComboBox box, bool mic) { var chosen = (Audio)box.SelectedItem; Settings.Put(Audio.Key(mic), chosen.Id); Settings.Put(Audio.Key(mic) + "Name", chosen.Name); }
@@ -252,13 +270,16 @@ class Setup : Float {
     headset.IsChecked = Headset.On;
     sound.IsChecked = Settings.Get("sound") != "off";
     List(mic, true); List(speaker, false);
+    font.ItemsSource = fonts = fonts ?? Fonts();
+    font.SelectedValue = Settings.Get("font");
+    if (font.SelectedIndex < 0) font.SelectedIndex = 0; // 그새 지운 글꼴
     solid.Value = Solid;
     rest.Value = Card.Rest;
     (Settings.Mode == "tern" ? tern : Settings.Mode == "claude" ? claude : direct).IsChecked = true;
     Missing();
     Take();
   }
-  void Shut() { KeyHook.Capture = null; Thin(Solid); Return(); }
+  void Shut() { KeyHook.Capture = null; Thin(Solid); Dress(Settings.Get("font")); Return(); }
 
   void Grab() {
     about.Text = "추가할 키를 누르세요. Esc를 누르면 그만둡니다.";
@@ -302,6 +323,7 @@ class Setup : Float {
     Settings.Put("mode", Chosen);
     Settings.Put("sound", sound.IsChecked == true ? "on" : "off");
     Keep(mic, true); Keep(speaker, false);
+    Settings.Put("font", (string)font.SelectedValue);
     Settings.Put("solid", ((int)solid.Value).ToString());
     Settings.Put("fold", ((int)rest.Value).ToString());
     Settings.Put("home", name); Settings.Put("ask", first); Settings.Put("say", heard); Settings.Put("turns", turns.Text.Trim()); Settings.Put("read", read.IsChecked == true ? "on" : "off"); Settings.Put("sayModel", sayModel.Text.Trim().Replace("\"", "")); Settings.Put("folder", place);
