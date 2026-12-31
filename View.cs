@@ -20,17 +20,17 @@ using Forms = System.Windows.Forms;
 // 작업 영역 전체를 덮는 투명한 창. 그린 곳만 보이고 눌리며, 나머지는 뒤의 프로그램으로 통과한다.
 class Float : Window {
   // 글자 뒤의 바탕. 설정에서 투명도를 바꾸면 떠 있는 것까지 바로 바뀌게 얼리지 않는다.
-  protected static readonly Brush Ink = new SolidColorBrush(Color.FromArgb(0xF7, 0x11, 0x15, 0x1A));
+  protected static readonly Brush Ink = new SolidColorBrush(Color.FromArgb(0xF7, 0x1F, 0x35, 0x5C));
   protected static readonly LinearGradientBrush Veil = new LinearGradientBrush { StartPoint = new Point(0, 0), EndPoint = new Point(1, 0) };
   public static int Solid { get { return int.Parse(Settings.Get("solid", "100")); } }
-  // 답변은 오래 읽는 글이라 그 바탕은 덜 비치게, 투명한 정도를 자막의 반으로 한다.
-  protected static void Thin(int percent) { Ink.Opacity = percent / 100.0; Veil.Opacity = (1 + Ink.Opacity) / 2; }
+  // 답변은 오래 읽는 글이라 그 바탕은 자막보다 훨씬 덜 비치게 한다.
+  protected static void Thin(int percent) { Ink.Opacity = percent / 100.0; Veil.Opacity = 0.6 + 0.4 * Ink.Opacity; }
   // 고른 글꼴에 없는 글자는 Windows의 기본 글꼴로 나온다. 떠 있는 창까지 바로 바뀐다. 창은 모두 켤 때 한 번만 만든다.
   static readonly List<Float> windows = new List<Float>();
   protected static FontFamily Face(string name) { return new FontFamily((name == "" ? "" : name + ", ") + "Segoe UI, Malgun Gothic"); }
   protected static void Dress(string name) { var face = Face(name); foreach (var window in windows) window.FontFamily = face; }
   protected static readonly Brush Signal = Paint(255, 0xAA, 0xC5, 0xED), Fore = Paint(255, 0xFC, 0xFB, 0xF7),
-    Dim = Paint(255, 0xC7, 0xCD, 0xD2), Dark = Paint(255, 0x14, 0x17, 0x1A), Gray = Paint(255, 0x67, 0x76, 0x81), Touch = Paint(1, 0, 0, 0);
+    Dim = Paint(255, 0xE1, 0xE7, 0xEF), Dark = Paint(255, 0x14, 0x17, 0x1A), Gray = Paint(255, 0x67, 0x76, 0x81), Touch = Paint(1, 0, 0, 0);
   protected const double Edge = 48, Wide = 660; // 왼쪽 여백, 글이 차지하는 최대 폭
   readonly bool active;
 
@@ -213,6 +213,9 @@ class Float : Window {
   protected static Brush Hue(string session) {
     return session == "" || session == Slider.NewName ? Signal : Hues[Shade(session)];
   }
+  // 이름표의 바탕. 같은 색인데 뒤가 조금 비친다.
+  static readonly Brush[] Glasses = Hues.Select(h => { var c = ((SolidColorBrush)h).Color; return Paint(0xD0, c.R, c.G, c.B); }).ToArray();
+  protected static Brush Glass(string session) { return Glasses[Array.IndexOf(Hues, Hue(session))]; }
   // 그 색으로 쓰는 글자. 회청색은 어두운 바탕에서 안 읽혀서 밝힌다.
   static readonly Brush Pale = Paint(255, 0xB4, 0xBF, 0xCF);
   protected static Brush Tone(string session) { var hue = Hue(session); return hue == Hues[3] ? Pale : hue; }
@@ -227,7 +230,7 @@ class Float : Window {
   }
   // 이름표. 어디서나 같은 크기다. 양옆 여백은 고리가 들어갈 만큼이라 고리가 생겨도 폭이 그대로다.
   protected static Border Band(string name, bool plain = false) {
-    var band = Strip(plain ? Touch : Hue(name), 28, 0, Text(name, 20, plain ? Tone(name) : Dark, true));
+    var band = Strip(plain ? Touch : Glass(name), 28, 0, Text(name, 20, plain ? Tone(name) : Dark, true));
     band.Height = 40;
     return band;
   }
@@ -1271,7 +1274,7 @@ class Slider : Float {
         if (i != at && opens) ((TextBlock)tab.Child).Foreground = Fore;
         if (items[i] != null && opens) ((TextBlock)tab.Child).Text = "+ 새 에이전트";
         if (!opens) Board.One.Ringed(tab, items[i], i == at ? Dark : Tone(name), live);
-        if (IsVisible && lit != at && (i == at || i == lit)) { tab.Background = i == at ? Touch : Hue(name); Tint(tab, i == at ? Hue(name) : Touch); }
+        if (IsVisible && lit != at && (i == at || i == lit)) { tab.Background = i == at ? Touch : Glass(name); Tint(tab, i == at ? Glass(name) : Touch); }
         if (i != at) Feel(tab);
         tab.Cursor = Cursors.Hand;
         tab.MouseLeftButtonUp += delegate { Pick(i); };
