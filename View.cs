@@ -23,7 +23,8 @@ class Float : Window {
   protected static readonly Brush Ink = new SolidColorBrush(Color.FromArgb(0xF7, 0x11, 0x15, 0x1A));
   protected static readonly LinearGradientBrush Veil = new LinearGradientBrush { StartPoint = new Point(0, 0), EndPoint = new Point(1, 0) };
   public static int Solid { get { return int.Parse(Settings.Get("solid", "100")); } }
-  protected static void Thin(int percent) { Ink.Opacity = Veil.Opacity = percent / 100.0; }
+  // 답변은 오래 읽는 글이라 그 바탕은 덜 비치게, 투명한 정도를 자막의 반으로 한다.
+  protected static void Thin(int percent) { Ink.Opacity = percent / 100.0; Veil.Opacity = (1 + Ink.Opacity) / 2; }
   // 고른 글꼴에 없는 글자는 Windows의 기본 글꼴로 나온다. 떠 있는 창까지 바로 바뀐다. 창은 모두 켤 때 한 번만 만든다.
   static readonly List<Float> windows = new List<Float>();
   protected static FontFamily Face(string name) { return new FontFamily((name == "" ? "" : name + ", ") + "Segoe UI, Malgun Gothic"); }
