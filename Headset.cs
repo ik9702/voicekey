@@ -13,10 +13,12 @@ static class Headset {
   static readonly string Place = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "VoiceKey"), Exe = Path.Combine(Place, Task + ".exe");
   public static bool On { get { return File.Exists(Exe); } }
 
-  static EventWaitHandle bell; // GC가 거두지 않게 잡아 둔다
-  public static void Listen(string name, Action pressed) {
+  static EventWaitHandle bell, knob; // GC가 거두지 않게 잡아 둔다
+  public static void Listen(string name, Action pressed, Action turned) {
     bell = new EventWaitHandle(false, EventResetMode.AutoReset, @"Global\" + name);
     ThreadPool.RegisterWaitForSingleObject(bell, delegate { pressed(); }, null, -1, false);
+    knob = new EventWaitHandle(false, EventResetMode.AutoReset, @"Global\" + name + ".Volume");
+    ThreadPool.RegisterWaitForSingleObject(knob, delegate { turned(); }, null, -1, false);
   }
 
   // 관리자 승인을 받아 이 실행 파일을 다시 켠다. 거절하면 Win32Exception이 난다.
@@ -65,12 +67,15 @@ static class Headset {
 
   // 기록은 메모리로만 지나가고, 찾는 글자가 아니면 버린다. 누른 채로는 신호가 한 번만 오고 뗀 것은 오지 않는다.
   // 비서가 켜져 있다고 여기는 헤드폰은 1 대신 0을 보내므로 둘 다 누른 것으로 친다.
-  static readonly byte[] Call = Encoding.ASCII.GetBytes("AT+BVRA=");
-  public static bool Called(byte[] data) {
-    for (var i = 0; i + Call.Length < data.Length; i++) {
+  static readonly byte[] Call = Encoding.ASCII.GetBytes("AT+BVRA="), Volume = Encoding.ASCII.GetBytes("AT+VGS=");
+  public static bool Called(byte[] data) { return Has(data, Call, '1'); }
+  // 비서가 켜져 있는 동안 볼륨 버튼을 누르면 통화 음량을 알린다. 이미 끝까지 올렸거나 내렸으면 오지 않는다.
+  public static bool Turned(byte[] data) { return Has(data, Volume, '9'); }
+  static bool Has(byte[] data, byte[] word, char most) {
+    for (var i = 0; i + word.Length < data.Length; i++) {
       var n = 0;
-      while (n < Call.Length && data[i + n] == Call[n]) n++;
-      if (n == Call.Length && (data[i + n] == '0' || data[i + n] == '1')) return true;
+      while (n < word.Length && data[i + n] == word[n]) n++;
+      if (n == word.Length && data[i + n] >= '0' && data[i + n] <= most) return true;
     }
     return false;
   }
@@ -104,7 +109,8 @@ static class Headset {
       var data = new byte[(ushort)Marshal.ReadInt16(record, 86)];
       Marshal.Copy(Marshal.ReadIntPtr(record, 96), data, 0, data.Length);
       EventWaitHandle bell;
-      if (Called(data) && EventWaitHandle.TryOpenExisting(@"Global\" + name, System.Security.AccessControl.EventWaitHandleRights.Modify, out bell)) using (bell) bell.Set(); // VoiceKey가 꺼져 있으면 없다
+      var heard = Called(data) ? name : Turned(data) ? name + ".Volume" : null;
+      if (heard != null && EventWaitHandle.TryOpenExisting(@"Global\" + heard, System.Security.AccessControl.EventWaitHandleRights.Modify, out bell)) using (bell) bell.Set(); // VoiceKey가 꺼져 있으면 없다
     };
     var log = Marshal.AllocHGlobal(Log);
     Marshal.Copy(new byte[Log], 0, log, Log);

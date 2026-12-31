@@ -33,7 +33,7 @@ static class Settings {
   public static string Ask { get { return Direct ? "" : Get("ask"); } }
   // 헤드폰 버튼으로 한 말을 받는 에이전트의 이름. 비어 있으면 키로 말할 때와 같은 곳으로 간다.
   public static string Say { get { return Direct ? "" : Get("say"); } }
-  // 헤드폰으로 말하는 동안 짧게 눌러 차례로 바꿀 에이전트들. 음성 에이전트에서 시작하니 적지 않아도 맨 앞에 넣는다. 비어 있으면 모두.
+  // 헤드폰으로 말하는 동안 볼륨 버튼으로 차례로 바꿀 에이전트들. 음성 에이전트에서 시작하니 적지 않아도 맨 앞에 넣는다. 비어 있으면 모두.
   public static string[] Turns { get {
     var names = Get("turns").Split(',').Select(n => n.Trim()).Where(n => n != "").ToArray();
     return Direct || names.Length == 0 ? new string[0] : (Say == "" ? names : new[] { Say }.Concat(names)).Distinct().ToArray();
@@ -172,7 +172,7 @@ class Setup : Float {
     all.Children.Add(Gap(Row(Press("키 추가", Ink, Fore, Grab), Gap(Press("Copilot 키 추가", Ink, Fore, delegate { Pick(Shortcut.Copilot); }), 6)), 0, 8));
     all.Children.Add(Gap(about, 0, 6));
     all.Children.Add(headset);
-    all.Children.Add(Lines("길게 누르면 듣기 시작하고, 다시 길게 누르면 보냅니다. 듣는 동안 짧게 누르면 받을 에이전트가 바뀝니다. 길게 누를 때 음성 비서를 부르는 헤드폰이어야 합니다. 켜고 끌 때 관리자 승인이 필요합니다.", 14, Dim, 3));
+    all.Children.Add(Lines("길게 누르면 듣기 시작하고, 다시 누르면 보냅니다. 듣는 동안 볼륨 버튼을 누르면 받을 에이전트가 바뀝니다. 길게 누를 때 음성 비서를 부르는 헤드폰이어야 합니다. 켜고 끌 때 관리자 승인이 필요합니다.", 14, Dim, 3));
     all.Children.Add(Gap(Text("받아쓰기 서버", 17, Fore, true), 0, 22));
     all.Children.Add(Lines("OpenAI와 같은 방식의 서버면 됩니다(예: https://api.openai.com/v1). 비워 두면 omp의 받아쓰기 설정을 씁니다.", 14, Dim, 3));
     Add(all, "주소", server); Add(all, "API 키", secret); Add(all, "모델", model); Add(all, "말하는 동안 미리 보여 줄 모델 (비우면 끔)", preview); Add(all, "말하는 언어 (ko, en, ja …)", language);
@@ -185,7 +185,7 @@ class Setup : Float {
     Add(session, "헤드폰 버튼으로 말할 때 받을 음성 에이전트 (Tern 탭 이름. 비우면 키로 말할 때와 같은 곳으로)", say);
     Add(session, "음성 에이전트의 모델 (예: anthropic/claude-sonnet-5-6:low. 비우면 omp의 기본 모델)", sayModel);
     session.Children.Add(read);
-    Add(session, "헤드폰 버튼을 짧게 눌러 바꿀 에이전트들 (Tern 탭 이름을 쉼표로 나눠 순서대로. 비우면 모두)", turns);
+    Add(session, "듣는 동안 헤드폰의 볼륨 버튼으로 바꿀 에이전트들 (Tern 탭 이름을 쉼표로 나눠 순서대로. 비우면 모두)", turns);
     all.Children.Add(session);
     tern.Checked += delegate { session.Visibility = Visibility.Visible; Appear(session, 0, -8); Missing(); };
     foreach (var choice in new[] { direct, claude }) choice.Checked += delegate { session.Visibility = Visibility.Collapsed; Missing(); };
