@@ -204,7 +204,7 @@ class Float : Window {
     return block;
   }
   protected static Border Strip(Brush back, double side, double up, UIElement child) {
-    return new Border { Background = back, Padding = new Thickness(side, up, side, up), Child = child, HorizontalAlignment = HorizontalAlignment.Left };
+    return new Border { Background = back, Padding = new Thickness(side, up, side, up), Child = child, HorizontalAlignment = HorizontalAlignment.Left, CornerRadius = new CornerRadius(10) }; // 이름표와 그것을 담은 띠의 모서리가 겹치게 둥글기가 같다
   }
   // 세션마다 다른 색이고, 같은 세션의 에이전트는 같은 색. 처음 본 세션이 노랑이고, 다음부터는 가장 적게 쓴 색을 받는다. 다시 켜도 같은 색이게 한 줄에 "색 번호<탭>에이전트 이름"으로 남긴다.
   static readonly Brush[] Hues = { Signal, Paint(255, 0x7C, 0xC4, 0xFF), Paint(255, 0xFF, 0x9E, 0x80), Paint(255, 0x7F, 0xE3, 0xB0),
@@ -947,7 +947,7 @@ class Board : Float {
   UIElement Speech(Card card) {
     var all = new StackPanel { Tag = "above", Margin = new Thickness(0, 10, 0, 0), Background = Touch, HorizontalAlignment = HorizontalAlignment.Left };
     all.MouseLeftButtonUp += delegate { card.Dismiss(); };
-    if (card.Session != "") all.Children.Add(Hold(Band(card.Session), Pane(card)));
+    if (card.Session != "") all.Children.Add(Gap(Hold(Band(card.Session), Pane(card)), 0, 0, 0, 3));
     if (card.Look == Look.Listen) {
       all.Children.Add(Strip(Ink, 17, 12, Row(Wave(card.Wave), Gap(Clock(card, 22, Fore), 24))));
       var heard = Lines("", 18, Dim, 5);
@@ -970,7 +970,7 @@ class Board : Float {
       live.Add(count);
       var line = new StackPanel { HorizontalAlignment = HorizontalAlignment.Left };
       line.Children.Add(Strip(Ink, 17, 9, Row(words, Gap(left, 30))));
-      line.Children.Add(new Border { Height = 4, Background = Hue(card.Session), RenderTransform = rest });
+      line.Children.Add(new Border { Height = 3, CornerRadius = new CornerRadius(1.5), Margin = new Thickness(10, -4, 10, 1), Background = Hue(card.Session), RenderTransform = rest });
       all.Children.Add(line);
     }
     else all.Children.Add(Strip(Ink, 17, 11, Gap(Lines(card.State, 21, Fore, 3), 0)));
@@ -999,7 +999,7 @@ class Board : Float {
       if (card.Follower.Helpers.Length > 0) past.Children.Add(Gap(Team(card), 0, 0, 0, 4));
       if (card.Said) past.Children.Add(Lines(card.Follower.Text, 15, Dim, 5));
       for (var i = 0; i < steps.Length - 1; i++) past.Children.Add(Gap(Row(Text("✓", 14, Hue(card.Session)), Gap(Lines(steps[i], 15, Fore, 2), 10)), 0, 6));
-      all.Children.Add(Strip(Ink, 16, 10, past));
+      all.Children.Add(Gap(Strip(Ink, 16, 10, past), 0, 0, 0, 3));
     }
     var line = Row(Ringed(card));
     if (card.Look == Look.Done) {
@@ -1048,7 +1048,7 @@ class Board : Float {
   // 짧은 답. 화면을 가리지 않는 말풍선 하나
   UIElement Note(Card card, string text, bool more) {
     var all = new StackPanel { Tag = "above", Margin = new Thickness(0, 10, 0, 0), HorizontalAlignment = HorizontalAlignment.Left };
-    all.Children.Add(Ringed(card));
+    all.Children.Add(Gap(Ringed(card), 0, 0, 0, 3));
     var words = Lines(text, 20, Fore, 8);
     words.FontWeight = FontWeights.SemiBold;
     all.Children.Add(Strip(Ink, 17, 9, Row(words, Gap(Cross(card), 8, 0, -12))));
@@ -1192,7 +1192,7 @@ class Slider : Float {
     InputMethod.SetPreferredImeState(box, InputMethodState.On);
     InputMethod.SetPreferredImeConversionMode(box, ImeConversionModeValues.Native);
     all.Children.Add(Strip(Ink, 0, 0, tabs));
-    all.Children.Add(Strip(Ink, 16, 6, about));
+    all.Children.Add(Gap(Strip(Ink, 16, 6, about), 0, 3, 0, 3));
     var input = new Grid();
     input.Children.Add(ghost); input.Children.Add(box);
     all.Children.Add(Strip(Ink, 14, 9, input));
