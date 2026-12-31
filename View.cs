@@ -1080,7 +1080,7 @@ class Board : Float {
   // 그림, 표, 코드가 있거나 긴 답이 물음으로 끝나면 전체를 봐야 한다.
   static string Brief(string markdown, out bool more) {
     more = false;
-    if (Regex.IsMatch(markdown, @"!\[|<img\b|```|^\s*\|", RegexOptions.Multiline)) return null;
+    if (Regex.IsMatch(markdown, @"!\[|<img\b|```|^\s*(\||\$\$|\\\[|:?-+:?\s*\|)|" + Maths.Inline, RegexOptions.Multiline)) return null;
     var text = Regex.Replace(markdown.Replace("\r", ""), @"^\s*(:{3,}.*|-{3,}|#{1,6} +)|\*\*|`", "", RegexOptions.Multiline);
     text = Regex.Replace(text, @"\[([^\]]+)\]\([^)]*\)", "$1");
     text = Regex.Replace(text, @"^\s*[-*•] +", "· ", RegexOptions.Multiline);
@@ -1182,50 +1182,120 @@ class Board : Float {
     catch (UnauthorizedAccessException) { return null; }
   }
 
-  // ponytail: 제목, 굵게, 코드, 목록, 표의 줄만 다듬는다. 표를 제대로 그리려면 WebView2로 바꾼다.
+  // 글 한 토막. 굵게, 코드, 수식을 살린다.
+  static void Write(InlineCollection to, string text, Brush hue, double size, bool bold = false) {
+    var parts = Regex.Split(text, @"(\*\*.+?\*\*|`[^`]+`|" + Maths.Inline + ")");
+    for (var i = 0; i < parts.Length; i++) {
+      var part = parts[i];
+      if (part == "") continue;
+      if (i % 2 == 0) { to.Add(new Run(part.Replace("\\$", "$")) { FontWeight = bold ? FontWeights.Bold : FontWeights.Normal }); continue; }
+      if (part[0] == '*') { Write(to, part.Substring(2, part.Length - 4), hue, size, true); continue; }
+      var side = part[0] == '`' || part[0] == '$' && part[1] != '$' ? 1 : 2;
+      var inside = part.Substring(side, part.Length - side * 2);
+      var formula = part[0] == '`' ? null : Maths.Draw(inside, size * 1.1, Fore, Wide - 60, false);
+      if (formula != null) to.Add(new InlineUIContainer(formula) { BaselineAlignment = BaselineAlignment.Baseline });
+      else to.Add(new Run(inside) { FontFamily = new FontFamily("Consolas, Malgun Gothic"), Foreground = hue });
+    }
+  }
+  // 줄에서 그림을 떼어 낸다
+  static List<UIElement> Pictures(ref string line) {
+    var pictures = new List<UIElement>();
+    line = Regex.Replace(line, @"<img\b[^>]*>", tag => {
+      Func<string, string> get = name => Regex.Match(tag.Value, @"\b" + name + @"=""([^""]*)""").Groups[1].Value;
+      var size = Regex.Match(get("width"), @"^\d{1,4}$").Value;
+      return "![" + get("alt") + "|" + size + "](" + get("src") + ")";
+    });
+    line = Regex.Replace(line, @"!\[([^\]|]*)\|?(\d*)[^\]]*\]\(<?([^)>]*)>?\)", found => {
+      var picture = Picture(found.Groups[3].Value, found.Groups[2].Value);
+      if (picture == null) return "[그림을 열 수 없음: " + found.Groups[1].Value + "]";
+      pictures.Add(picture);
+      return "";
+    });
+    line = Regex.Replace(line, @"(?<!\!)\[([^\]]+)\]\([^)]*\)", "$1");
+    return pictures;
+  }
+
+  const string Ruler = @"^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$"; // 표의 제목 줄 밑에 오는 구분선
+  static string[] Cells(string line) {
+    return Regex.Split(Regex.Replace(line.Trim(), @"^\||(?<!\\)\|$", ""), @"(?<!\\)\|").Select(c => c.Trim().Replace("\\|", "|")).ToArray();
+  }
+  // 표. 둘째 줄은 구분선이고 줄맞춤이 적혀 있다. 폭이 넘치면 좁은 칸은 그대로 두고 넓은 칸에서만 줄을 바꾼다.
+  static UIElement Table(List<string> lines, Brush hue) {
+    var sides = Cells(lines[1]).Select(c => !c.EndsWith(":") ? TextAlignment.Left : c.StartsWith(":") ? TextAlignment.Center : TextAlignment.Right).ToArray();
+    var titles = Cells(lines[0]);
+    var grid = new Grid { HorizontalAlignment = HorizontalAlignment.Left };
+    var widths = new double[titles.Length];
+    lines.RemoveAt(1);
+    for (var y = 0; y < lines.Count; y++) {
+      grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+      var cells = Cells(lines[y]);
+      for (var x = 0; x < widths.Length; x++) {
+        var text = x < cells.Length ? Regex.Replace(cells[x], @"<br\s*/?>", "\n") : "";
+        var stack = new StackPanel();
+        var pictures = Pictures(ref text);
+        var block = Text("", 16, y == 0 ? hue : Fore);
+        block.TextWrapping = TextWrapping.Wrap; block.LineHeight = 24;
+        block.TextAlignment = x < sides.Length ? sides[x] : TextAlignment.Left;
+        Write(block.Inlines, text, hue, 16, y == 0);
+        if (text != "" || pictures.Count == 0) stack.Children.Add(block);
+        foreach (var picture in pictures) stack.Children.Add(picture);
+        var cell = new Border { Child = stack, Padding = new Thickness(x == 0 ? 0 : 12, 7, 12, 7), BorderBrush = Light, BorderThickness = new Thickness(0, 0, 0, y == 0 ? 2 : y < lines.Count - 1 ? 1 : 0) };
+        cell.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+        widths[x] = Math.Max(widths[x], Math.Ceiling(cell.DesiredSize.Width) + 1);
+        Grid.SetRow(cell, y); Grid.SetColumn(cell, x);
+        grid.Children.Add(cell);
+      }
+    }
+    var left = Wide;
+    var waiting = widths.Length;
+    foreach (var x in Enumerable.Range(0, widths.Length).OrderBy(i => widths[i]).ToArray()) { widths[x] = Math.Min(widths[x], left / waiting--); left -= widths[x]; }
+    foreach (var width in widths) grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(width) });
+    return Gap(grid, 0, 6, 0, 6);
+  }
+
+  // ponytail: 제목, 굵게, 코드, 목록, 표, 수식만 그린다. 인용이나 번호 목록까지 꾸미려면 WebView2로 바꾼다.
   static void Fill(Panel body, string markdown, Brush hue, bool headline) {
     markdown = markdown.Replace("\r", "").Trim();
     // 첫 줄이 짧거나 굵은 글씨로 시작하면 그것이 결론이다.
-    var first = Regex.Match(markdown, @"^(?:#{1,6} +(?<h>[^\n]+)|\*\*(?<h>[^*\n]+)\*\*|(?<h>[^\n|`:\-][^\n|`]*))(?=\s|$)");
+    var first = Regex.Match(markdown, @"^(?:#{1,6} +(?<h>[^\n]+)|\*\*(?<h>[^*\n]+)\*\*|(?<h>[^\n|`:\-$\\][^\n|`]*))(?=\s|$)");
     var head = Regex.Replace(first.Groups["h"].Value, @"\*\*|`", "").Trim();
     if (headline && first.Success && head.Length <= 60) {
-      var big = Text(head, head.Length <= 22 ? 38 : 27, Fore, true);
+      var big = Text("", head.Length <= 22 ? 38 : 27, Fore, true);
+      Write(big.Inlines, head, hue, big.FontSize, true);
       big.TextWrapping = TextWrapping.Wrap;
       body.Children.Add(Gap(big, 0, 0, 0, 10));
       markdown = markdown.Substring(first.Length).Trim();
     }
     var code = false;
-    foreach (var raw in markdown.Split('\n')) {
-      var line = raw.TrimEnd();
+    var lines = Regex.Replace(markdown, @"^\s*```math\s*\n(.+?)\n\s*```", "$$$$\n$1\n$$$$", RegexOptions.Multiline | RegexOptions.Singleline).Split('\n');
+    for (var at = 0; at < lines.Length; at++) {
+      var line = lines[at].TrimEnd();
       if (line.TrimStart().StartsWith("```")) { code = !code; continue; }
+      if (!code && Regex.IsMatch(line, @"^\s*(\$\$|\\\[)")) { // 따로 떨어진 수식. 여러 줄일 수 있다
+        var found = Regex.Match(string.Join("\n", lines.Skip(at)), @"^\s*(?:\$\$(?<m>.+?)\$\$|\\\[(?<m>.+?)\\\])[ \t.,]*(?=\n|$)", RegexOptions.Singleline);
+        var formula = found.Success ? Maths.Draw(found.Groups["m"].Value, 22, Fore, Wide, true) : null;
+        if (formula != null) { body.Children.Add(Gap(formula, 0, 10, 0, 10)); at += found.Value.Count(c => c == '\n'); continue; }
+      }
+      if (!code && line.Contains("|") && at + 1 < lines.Length && lines[at + 1].Contains("|") && Regex.IsMatch(lines[at + 1], Ruler)) {
+        var end = at + 2;
+        while (end < lines.Length && lines[end].Contains("|")) end++;
+        body.Children.Add(Table(lines.Skip(at).Take(end - at).ToList(), hue));
+        at = end - 1;
+        continue;
+      }
       if (line == "") { body.Children.Add(new Border { Height = 10 }); continue; }
       if (!code && Regex.IsMatch(line, @"^\s*(:{3,}.*|\|[\s:|-]+\||-{3,}|─+)\s*$")) continue; // 상자 표시, 표의 구분선, 가로줄
       var block = Text("", 18, Fore);
       block.TextWrapping = TextWrapping.Wrap; block.LineHeight = 29;
       if (code) { block.Text = line; block.FontFamily = new FontFamily("Consolas, Malgun Gothic"); block.FontSize = 15; block.LineHeight = 22; body.Children.Add(block); continue; }
       if (line.TrimStart().StartsWith("|")) line = line.Trim().Trim('|').Replace("|", "  |  ");
-      line = Regex.Replace(line, @"<img\b[^>]*>", tag => {
-        Func<string, string> get = name => Regex.Match(tag.Value, @"\b" + name + @"=""([^""]*)""").Groups[1].Value;
-        var size = Regex.Match(get("width"), @"^\d{1,4}$").Value;
-        return "![" + get("alt") + "|" + size + "](" + get("src") + ")";
-      });
-      var pictures = new List<UIElement>();
-      line = Regex.Replace(line, @"!\[([^\]|]*)\|?(\d*)[^\]]*\]\(<?([^)>]*)>?\)", found => {
-        var picture = Picture(found.Groups[3].Value, found.Groups[2].Value);
-        if (picture == null) return "[그림을 열 수 없음: " + found.Groups[1].Value + "]";
-        pictures.Add(picture);
-        return "";
-      });
+      var pictures = Pictures(ref line);
       if (pictures.Count > 0 && line.Trim(' ', '|', '-', '*') == "") { foreach (var picture in pictures) body.Children.Add(picture); continue; }
-      line = Regex.Replace(line, @"(?<!\!)\[([^\]]+)\]\([^)]*\)", "$1");
       var heading = Regex.Match(line, @"^#{1,6} +");
       if (heading.Success) line = "**" + line.Substring(heading.Length).Replace("**", "") + "**";
       var item = Regex.Match(line, @"^(\s*)[-*•] +");
       if (item.Success) line = line.Substring(item.Length);
-      foreach (var part in Regex.Split(line, @"(\*\*.+?\*\*|`[^`]+`)"))
-        if (part.Length > 4 && part.StartsWith("**") && part.EndsWith("**")) block.Inlines.Add(new Run(part.Substring(2, part.Length - 4).Replace("`", "")) { FontWeight = FontWeights.Bold });
-        else if (part.Length > 2 && part[0] == '`' && part[part.Length - 1] == '`') block.Inlines.Add(new Run(part.Substring(1, part.Length - 2)) { FontFamily = new FontFamily("Consolas, Malgun Gothic"), Foreground = hue });
-        else block.Inlines.Add(new Run(part));
+      Write(block.Inlines, line, hue, 18);
       if (!item.Success) { body.Children.Add(block); foreach (var picture in pictures) body.Children.Add(picture); continue; }
       var row = new DockPanel { Margin = new Thickness(item.Groups[1].Length * 6, 2, 0, 2) };
       row.Children.Add(new Border { Width = 13, Height = 2, Background = hue, Margin = new Thickness(0, 14, 12, 0), VerticalAlignment = VerticalAlignment.Top });
@@ -1236,6 +1306,54 @@ class Board : Float {
   }
 }
 
+// LaTeX 수식. 그리는 일은 lib의 WpfMath가 하고, 두 dll은 exe 안에 넣어 두었다가 수식이 처음 나올 때 읽는다.
+static class Maths {
+  // 글 사이의 수식. $5와 $10 같은 돈은 수식이 아니다.
+  public const string Inline = @"\$\$.+?\$\$|\\\[.+?\\\]|\\\(.+?\\\)|(?<![\\$A-Za-z0-9])\$(?=[^\s$])[^$\n]*?(?<=[^\s\\])\$(?![A-Za-z0-9$])";
+  static Maths() {
+    AppDomain.CurrentDomain.AssemblyResolve += (s, e) => {
+      using (var file = typeof(Maths).Assembly.GetManifestResourceStream(new System.Reflection.AssemblyName(e.Name).Name + ".dll")) {
+        if (file == null) return null;
+        var all = new MemoryStream();
+        file.CopyTo(all);
+        return System.Reflection.Assembly.Load(all.ToArray());
+      }
+    };
+  }
+  // WpfMath가 모르는 명령을 아는 것으로 바꾼다. 굵은 글자와 칠판 글자는 글꼴이 없어서 곧은 글자로 나온다.
+  static readonly string[] Known = {
+    @"\\[dt]frac(?![a-zA-Z])", @"\frac",
+    @"\\begin\{(aligned|align\*|gathered|gather\*?|split)\}", @"\begin{align}", @"\\end\{(aligned|align\*|gathered|gather\*?|split)\}", @"\end{align}",
+    @"\\(begin|end)\{equation\*?\}|\\(displaystyle|textstyle|limits|nonumber|notag|boldsymbol|bm|boxed|[bB]igg?[lrm]?)(?![a-zA-Z])", "",
+    @"\\begin\{cases\}(.*?)\\end\{cases\}", @"\cases{$1}",
+    @"\\begin\{bmatrix\}(.*?)\\end\{bmatrix\}", @"\left[\matrix{$1}\right]", @"\\begin\{vmatrix\}(.*?)\\end\{vmatrix\}", @"\left|\matrix{$1}\right|",
+    @"\\begin\{matrix\}(.*?)\\end\{matrix\}", @"\matrix{$1}",
+    @"\\(mathbf|mathbb|mathsf|operatorname\*?)(?![a-zA-Z])", @"\mathrm", @"\\text(bf|it|rm)(?![a-zA-Z])", @"\text", @"\\textcolor(?![a-zA-Z])", @"\color",
+    @"\\[lr]Vert(?![a-zA-Z])", @"\|", @"\\[lr]vert(?![a-zA-Z])", "|", @"\\dots(?![a-zA-Z])", @"\ldots",
+    @"\\qquad(?![a-zA-Z])", @"\;\;\;\;\;\;", @"\\quad(?![a-zA-Z])", @"\;\;\;", @"\\implies(?![a-zA-Z])", @"\;\Rightarrow\;", @"\\iff(?![a-zA-Z])", @"\;\Leftrightarrow\;",
+    @"\\bmod(?![a-zA-Z])", @"\;\mathrm{mod}\;", @"\\tag\{([^}]*)\}", @"\;\;\;($1)" };
+  // 그리지 못하면 null. 부르는 쪽이 수식을 글자 그대로 보여 준다.
+  public static FrameworkElement Draw(string tex, double size, Brush color, double most, bool alone) {
+    for (var i = 0; i < Known.Length; i += 2) tex = Regex.Replace(tex, Known[i], Known[i + 1], RegexOptions.Singleline);
+    if (Regex.IsMatch(tex, @"\\(cases|matrix)")) tex = Regex.Replace(tex, @"(?<!\\)&", @"&\;\;"); // 칸이 붙어 나온다
+    try { return Render(tex.Trim(), size, color, most, alone); }
+    catch (Exception) { return null; } // 에이전트가 쓴 글이라 무엇이든 올 수 있다
+  }
+  [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)] // 위에서 dll을 찾는 길을 걸어 둔 뒤에 읽히게
+  static FrameworkElement Render(string tex, double size, Brush color, double most, bool alone) {
+    var formula = WpfMath.Parsers.WpfTeXFormulaParser.Instance.Parse(tex);
+    var kind = WpfMath.Rendering.WpfTeXEnvironment.Create(alone ? XamlMath.TexStyle.Display : XamlMath.TexStyle.Text, size, "Malgun Gothic");
+    var shape = WpfMath.Rendering.WpfTeXFormulaExtensions.RenderToGeometry(formula, kind, size);
+    // 글줄에 맞출 밑줄 자리는 공개돼 있지 않다. lib의 판이 바뀌면 여기를 본다.
+    var box = (XamlMath.Boxes.Box)typeof(XamlMath.TexFormula).GetMethod("CreateBox", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic).Invoke(formula, new object[] { kind });
+    var canvas = new Canvas { Width = Math.Max(1, shape.Bounds.Right + 1), Height = Math.Max(1, box.TotalHeight * size), HorizontalAlignment = HorizontalAlignment.Left };
+    canvas.Children.Add(new System.Windows.Shapes.Path { Data = shape, Fill = color });
+    if (canvas.Width > most) return new Viewbox { Child = canvas, Width = most, HorizontalAlignment = HorizontalAlignment.Left };
+    TextBlock.SetBaselineOffset(canvas, box.Height * size);
+    return canvas;
+  }
+}
+
 // 보낼 에이전트를 고르고 타자로 보내는 창. 세션은 옆으로, 같은 세션의 에이전트는 아래로 놓인다. 맨 왼쪽은 새 에이전트. 옮기는 즉시 고른 것이 된다. 쓰다 만 글은 닫아도 남는다.
 class Slider : Float {
   public static string NewName { get { return Settings.Ask == "" ? "새 세션" : Settings.Ask; } } // 맨 앞 칸
@@ -1243,7 +1361,9 @@ class Slider : Float {
   public event Action Skipped; // 아무것도 안 쓰고 Enter
   readonly StackPanel all = new StackPanel { VerticalAlignment = VerticalAlignment.Top, HorizontalAlignment = HorizontalAlignment.Left };
   readonly WrapPanel tabs = new WrapPanel();
-  readonly TextBlock about = Text("", 15, Signal);
+  readonly Border list;
+  readonly TextBlock about = Text("", 15, Signal), keys = Text("", 15, Dim);
+  bool bare; // 답변에 바로 타자를 쳐서 열었다. 다른 에이전트로 옮기기 전까지 목록을 감춘다
   readonly TextBox box = new TextBox { FontSize = 25, FontWeight = FontWeights.SemiBold, Foreground = Fore, CaretBrush = Signal, Background = Brushes.Transparent, BorderThickness = new Thickness(0),
     TextWrapping = TextWrapping.Wrap, MinWidth = 420, MaxWidth = 760, MaxLines = 3 };
   readonly TextBlock ghost = new TextBlock { FontSize = 25, FontWeight = FontWeights.SemiBold, Foreground = Dim, Opacity = 0.7, TextWrapping = TextWrapping.Wrap, MaxWidth = 756, Margin = new Thickness(3, 0, 0, 0), IsHitTestVisible = false };
@@ -1256,13 +1376,13 @@ class Slider : Float {
   public Slider() : base(true) {
     InputMethod.SetPreferredImeState(box, InputMethodState.On);
     InputMethod.SetPreferredImeConversionMode(box, ImeConversionModeValues.Native);
-    all.Children.Add(Strip(Ink, 0, 0, tabs));
+    all.Children.Add(list = Strip(Ink, 0, 0, tabs));
     all.Children.Add(Gap(Strip(Ink, 16, 6, about), 0, 3, 0, 3));
     var input = new Grid();
     input.Children.Add(ghost); input.Children.Add(box);
     all.Children.Add(Strip(Ink, 14, 9, input));
     box.TextChanged += delegate { Advise(); };
-    all.Children.Add(Gap(Strip(Ink, 16, 7, Text("Enter 보내기  ·  ← → 세션  ·  ↑ ↓ 같은 세션 안에서  ·  Tab 차례로  ·  PgUp PgDn 떠 있는 것만  ·  Esc 닫기", 15, Dim)), 0, 3));
+    all.Children.Add(Gap(Strip(Ink, 16, 7, keys), 0, 3));
     Content = all;
     Deactivated += delegate { Leave(); }; // 다른 창을 누르면 닫는다
     Board.One.Resized += Below;
@@ -1290,8 +1410,9 @@ class Slider : Float {
     all.Margin = new Thickness(Edge, top, Edge, 0);
     if (IsVisible && Math.Abs(top - old) > 0.5) Slide(all, Lag(all) + new Vector(0, old - top));
   }
-  public void Open(string[] to) {
+  public void Open(string[] to, bool typed) {
     reply = to;
+    bare = typed && to != null;
     Fit();
     Below();
     Fill(items);
@@ -1325,6 +1446,8 @@ class Slider : Float {
   void Draw() {
     tabs.Children.Clear();
     live.Clear();
+    list.Visibility = bare ? Visibility.Collapsed : Visibility.Visible;
+    keys.Text = bare ? "Enter 보내기  ·  Tab 다른 에이전트  ·  Esc 닫기" : "Enter 보내기  ·  ← → 세션  ·  ↑ ↓ 같은 세션 안에서  ·  Tab 차례로  ·  PgUp PgDn 떠 있는 것만  ·  Esc 닫기";
     foreach (var column in Enumerable.Range(0, items.Count).GroupBy(Group)) {
       var stack = new StackPanel();
       foreach (var i in column) {
@@ -1344,12 +1467,13 @@ class Slider : Float {
     }
     lit = at;
     about.Foreground = box.CaretBrush = Tone(at < 0 || items[at] == null ? "" : items[at].Session);
-    Say(about, at < 0 ? "← → 로 고르세요" : at == 0 && Settings.Ask != "" ? "여기에 질문합니다" + (items[0] == null ? "" : "  ·  " + items[0].Title) : items[at] == null ? (Settings.Direct ? "" : Core.Home + " 세션에 ") + "새 에이전트를 엽니다" : items[at].Title);
+    Say(about, bare ? reply[1] + "에게 이어 쓰기" : at < 0 ? "← → 로 고르세요" : at == 0 && Settings.Ask != "" ? "여기에 질문합니다" + (items[0] == null ? "" : "  ·  " + items[0].Title) : items[at] == null ? (Settings.Direct ? "" : Core.Home + " 세션에 ") + "새 에이전트를 엽니다" : items[at].Title);
   }
   public void Pick(Agent agent) { Pick(items.IndexOf(agent)); }
   void Pick(int index) {
     at = index;
     reply = null;
+    bare = false;
     Advise();
     Core.Choose(items[at]);
     Draw();

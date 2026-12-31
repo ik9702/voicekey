@@ -1189,7 +1189,7 @@ class App : Form {
       Deliver(new Card(Look.Work, target == null ? Slider.NewName : target[1], "", "", 0) { Target = target }, text);
     };
     slider.Skipped += Dismiss;
-    Board.One.Taken += text => { if (!slider.IsVisible) Choose(); slider.Draft(text); };
+    Board.One.Taken += text => { if (!slider.IsVisible) Choose(true); slider.Draft(text); };
     Board.Restore();
     if (Settings.First) setup.Open();
   }
@@ -1371,7 +1371,7 @@ class App : Form {
   }
   // 답변이 떠 있을 때 친 글자. 입력창을 열고 거기에 다시 친다.
   void Write() {
-    try { if (Board.One.Reading != null && !slider.IsVisible) { Board.One.Keep(); Choose(); } }
+    try { if (Board.One.Reading != null && !slider.IsVisible) { Board.One.Keep(); Choose(true); } }
     finally { BeginInvoke((Action)hook.Replay); }
   }
   // 입력창과 함께 그 답변도 닫는다
@@ -1382,9 +1382,10 @@ class App : Form {
   }
   string[] from; // 입력창을 열 때 떠 있던 답변의 에이전트
   // 세션을 읽는 데 1초쯤 걸려서 지난번 목록을 먼저 보여 준다.
-  async void Choose() {
+  // typed: 답변 창에서 바로 쓰기 시작했다
+  async void Choose(bool typed = false) {
     if (slider.IsVisible) { slider.Shut(); return; }
-    slider.Open(from = Board.One.Reading);
+    slider.Open(from = Board.One.Reading, typed);
     try { await List(); }
     catch (Exception error) { slider.Shut(); Fail(null, error, null); }
   }
