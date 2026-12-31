@@ -215,9 +215,6 @@ class Float : Window {
   }
   // 그 색으로 쓰는 글자. 회청색은 어두운 바탕에서 안 읽혀서 밝힌다.
   static readonly Brush Pale = Paint(255, 0xB4, 0xBF, 0xCF);
-  // 이름표의 바탕. 뒤가 비친다. 흰 이름이 읽히게 같은 색조로 어둡게 한다. 회청색은 이미 어둡다.
-  static readonly Brush[] Glasses = Hues.Select((h, i) => { var c = ((SolidColorBrush)h).Color; var deep = i == 3 ? 1 : 0.72; return Paint(0xB0, (byte)(c.R * deep), (byte)(c.G * deep), (byte)(c.B * deep)); }).ToArray();
-  protected static Brush Glass(string session) { return Glasses[Array.IndexOf(Hues, Hue(session))]; }
   protected static Brush Tone(string session) { var hue = Hue(session); return hue == Hues[3] ? Pale : hue; }
   static int Shade(string name) {
     int hue;
@@ -228,12 +225,14 @@ class Float : Window {
     File.AppendAllText(Colors, hue + "\t" + name + "\r\n");
     return hue;
   }
-  // 이름표. 어디서나 같은 크기다. 양옆 여백은 고리가 들어갈 만큼이라 고리가 생겨도 폭이 그대로다.
-  protected static Border Band(string name, bool plain = false) {
-    var text = Text(name, 20, plain ? Tone(name) : Fore);
+  protected static readonly Brush Light = Paint(0x26, 0xFF, 0xFF, 0xFF); // 검은 바탕 위에서 구별할 칸
+  // 이름표. 상자 없이 이름에만 색이 있다. 어디서나 같은 크기다. 오른쪽 여백은 고리가 들어갈 만큼이라 고리가 생겨도 폭이 그대로다.
+  protected static Border Band(string name, Brush back = null) {
+    var text = Text(name, 20, Tone(name));
     text.FontWeight = FontWeights.Black;
-    if (!plain) text.Effect = new System.Windows.Media.Effects.DropShadowEffect { BlurRadius = 5, ShadowDepth = 0, Opacity = 0.55 }; // 밝은 화면이 비칠 때
-    var band = Strip(plain ? Touch : Glass(name), 28, 0, text);
+    text.Effect = new System.Windows.Media.Effects.DropShadowEffect { BlurRadius = 5, ShadowDepth = 0, Opacity = 0.8 }; // 밝은 화면이 비칠 때
+    var band = Strip(back ?? Touch, 0, 0, text);
+    band.Padding = new Thickness(20, 0, 28, 0);
     band.Height = 40;
     return band;
   }
@@ -717,7 +716,7 @@ class Board : Float {
   static Mood Feeling(Card card) {
     return card.Look != Look.Work ? Mood.Done : card.Follower.Status.StartsWith("질문") || Prompt.Asks(card.Session) ? Mood.Ask : card.Follower.Waits ? Mood.Wait : Mood.Work;
   }
-  Border Ringed(Card card) { return Ringed(Hold(Band(card.Session), Pane(card)), Ring(15, 2.5, Fore, true, () => Feeling(card), () => card.Follower.Helpers.Length, live)); }
+  Border Ringed(Card card) { return Ringed(Hold(Band(card.Session), Pane(card)), Ring(15, 2.5, Tone(card.Session), true, () => Feeling(card), () => card.Follower.Helpers.Length, live)); }
   // 고르는 창의 이름표에 붙는 고리. 여기 떠 있지 않은 에이전트는 Tern이 알려 준 상태만 안다.
   protected internal Border Ringed(Border band, Agent agent, Brush color, List<Action> live) {
     Func<Card> card = () => cards.FirstOrDefault(c => c.Follower != null && c.Session == agent.Session);
@@ -1003,7 +1002,7 @@ class Board : Float {
   UIElement Speech(Card card) {
     var all = new StackPanel { Tag = new Vector(), Margin = new Thickness(0, 10, 0, 0), Background = Touch, HorizontalAlignment = HorizontalAlignment.Left };
     all.MouseLeftButtonUp += delegate { card.Dismiss(); };
-    if (card.Session != "") all.Children.Add(Gap(Hold(Band(card.Session), Pane(card)), 0, 0, 0, 3));
+    if (card.Session != "") all.Children.Add(Gap(Hold(Band(card.Session, Ink), Pane(card)), 0, 0, 0, 3));
     if (card.Look == Look.Listen) {
       all.Children.Add(Strip(Ink, 17, 12, Row(Wave(card.Wave), Gap(Clock(card, 22, Fore), 24))));
       var heard = Lines("", 18, Dim, 5);
@@ -1101,15 +1100,14 @@ class Board : Float {
     strip.MouseLeftButtonUp += (s, e) => { e.Handled = true; Taken(text); };
     all.Children.Add(Gap(strip, 0, 10));
   }
-  static readonly Brush Light = new SolidColorBrush(Color.FromArgb(0x26, 0xFF, 0xFF, 0xFF));
   // 답변을 담는 창. 맨 위에 이름표와 닫기, 맨 아래에 안내가 있고 그 사이를 받은 것으로 채운다.
-  // 이름표가 다른 자막의 이름표와 세로로 맞게 왼쪽으로 내밀고, 화면 위의 알약에 가리지 않게 조금 내린다.
+  // 화면 위의 알약에 가리지 않게 조금 내린다.
   Border Frame(Card card, Panel body, TextBlock more) {
     var head = new DockPanel { Margin = new Thickness(0, 0, 0, 10) };
     var cross = Gap(Cross(card), 12, 0, -12);
     DockPanel.SetDock(cross, Dock.Right);
     head.Children.Add(cross);
-    var line = Row(Ringed(card), Gap(Clock(card, 15, Dim), 14));
+    var line = Row(Gap(Ringed(card), -20), Clock(card, 15, Dim)); // 이름이 본문과 세로로 맞게
     if (card.Look == Look.Work) {
       var now = Gap(Doing(card, 15), 14);
       now.MaxWidth = 260;
@@ -1124,7 +1122,7 @@ class Board : Float {
     foot.Children.Add(Text(Hint(card), 14, Dim));
     body.Children.Add(new Border { BorderBrush = Light, BorderThickness = new Thickness(0, 1, 0, 0), Margin = new Thickness(0, 12, 0, 0), Padding = new Thickness(0, 9, 0, 0), Child = foot });
     return new Border { Background = Plate, BorderBrush = Light, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(22), Padding = new Thickness(20, 14, 20, 13), Child = body,
-      Tag = new Vector(21, 15), Margin = new Thickness(-21, 22, 0, 6), MinWidth = 340, HorizontalAlignment = HorizontalAlignment.Left };
+      Tag = new Vector(1, 15), Margin = new Thickness(0, 22, 0, 6), MinWidth = 340, HorizontalAlignment = HorizontalAlignment.Left };
   }
   // 짧은 답
   UIElement Note(Card card, string text, bool more) {
@@ -1332,11 +1330,11 @@ class Slider : Float {
       foreach (var i in column) {
         var name = items[i] == null ? NewName : items[i].Session;
         var opens = items[i] == null || items[i].Id == 0;
-        var tab = Hold(Band(name, i != at), opens ? null : new[] { items[i].Id.ToString(), name });
+        var tab = Hold(Band(name, i == at ? Light : null), opens ? null : new[] { items[i].Id.ToString(), name });
         if (i != at && opens) ((TextBlock)tab.Child).Foreground = Fore;
         if (items[i] != null && opens) ((TextBlock)tab.Child).Text = "+ 새 에이전트";
-        if (!opens) Board.One.Ringed(tab, items[i], i == at ? Fore : Tone(name), live);
-        if (IsVisible && lit != at && (i == at || i == lit)) { tab.Background = i == at ? Touch : Glass(name); Tint(tab, i == at ? Glass(name) : Touch); }
+        if (!opens) Board.One.Ringed(tab, items[i], Tone(name), live);
+        if (IsVisible && lit != at && (i == at || i == lit)) { tab.Background = i == at ? Touch : Light; Tint(tab, i == at ? Light : Touch); }
         if (i != at) Feel(tab);
         tab.Cursor = Cursors.Hand;
         tab.MouseLeftButtonUp += delegate { Pick(i); };
