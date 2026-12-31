@@ -29,7 +29,7 @@ class Float : Window {
   static readonly List<Float> windows = new List<Float>();
   protected static FontFamily Face(string name) { return new FontFamily((name == "" ? "" : name + ", ") + "Segoe UI, Malgun Gothic"); }
   protected static void Dress(string name) { var face = Face(name); foreach (var window in windows) window.FontFamily = face; }
-  protected static readonly Brush Signal = Paint(255, 0xFF, 0xDA, 0x54), Fore = Paint(255, 0xFC, 0xFB, 0xF7),
+  protected static readonly Brush Signal = Paint(255, 0xAA, 0xC5, 0xED), Fore = Paint(255, 0xFC, 0xFB, 0xF7),
     Dim = Paint(255, 0xC7, 0xCD, 0xD2), Dark = Paint(255, 0x14, 0x17, 0x1A), Gray = Paint(255, 0x67, 0x76, 0x81), Touch = Paint(1, 0, 0, 0);
   protected const double Edge = 48, Wide = 660; // 왼쪽 여백, 글이 차지하는 최대 폭
   readonly bool active;
@@ -206,14 +206,16 @@ class Float : Window {
   protected static Border Strip(Brush back, double side, double up, UIElement child) {
     return new Border { Background = back, Padding = new Thickness(side, up, side, up), Child = child, HorizontalAlignment = HorizontalAlignment.Left, CornerRadius = new CornerRadius(10) }; // 이름표와 그것을 담은 띠의 모서리가 겹치게 둥글기가 같다
   }
-  // 세션마다 다른 색이고, 같은 세션의 에이전트는 같은 색. 처음 본 세션이 노랑이고, 다음부터는 가장 적게 쓴 색을 받는다. 다시 켜도 같은 색이게 한 줄에 "색 번호<탭>에이전트 이름"으로 남긴다.
-  static readonly Brush[] Hues = { Signal, Paint(255, 0x7C, 0xC4, 0xFF), Paint(255, 0xFF, 0x9E, 0x80), Paint(255, 0x7F, 0xE3, 0xB0),
-    Paint(255, 0xC9, 0xA9, 0xFF), Paint(255, 0xFF, 0x9B, 0xD0), Paint(255, 0x6F, 0xE3, 0xE1), Paint(255, 0xC8, 0xE8, 0x6B) };
+  // 세션마다 다른 색이고, 같은 세션의 에이전트는 같은 색. 처음 본 세션이 하늘색이고, 다음부터는 가장 적게 쓴 색을 받는다. 다시 켜도 같은 색이게 한 줄에 "색 번호<탭>에이전트 이름"으로 남긴다.
+  static readonly Brush[] Hues = { Signal, Paint(255, 0xED, 0xD7, 0xAB), Paint(255, 0xAB, 0xE8, 0xED), Paint(255, 0x72, 0x81, 0x98), Paint(255, 0xED, 0xE4, 0xAB) };
   static readonly string Colors = Path.Combine(Forms.Application.StartupPath, "colors.txt");
-  static readonly Dictionary<string, int> hues = (File.Exists(Colors) ? File.ReadAllLines(Colors) : new string[0]).Select(l => l.Split('\t')).ToDictionary(p => p[1], p => int.Parse(p[0]));
+  static readonly Dictionary<string, int> hues = (File.Exists(Colors) ? File.ReadAllLines(Colors) : new string[0]).Select(l => l.Split('\t')).ToDictionary(p => p[1], p => int.Parse(p[0]) % Hues.Length); // 색이 더 많던 때에 남긴 번호도 있다
   protected static Brush Hue(string session) {
     return session == "" || session == Slider.NewName ? Signal : Hues[Shade(session)];
   }
+  // 그 색으로 쓰는 글자. 회청색은 어두운 바탕에서 안 읽혀서 밝힌다.
+  static readonly Brush Pale = Paint(255, 0xB4, 0xBF, 0xCF);
+  protected static Brush Tone(string session) { var hue = Hue(session); return hue == Hues[3] ? Pale : hue; }
   static int Shade(string name) {
     int hue;
     if (hues.TryGetValue(name, out hue)) return hue;
@@ -225,7 +227,7 @@ class Float : Window {
   }
   // 이름표. 어디서나 같은 크기다. 양옆 여백은 고리가 들어갈 만큼이라 고리가 생겨도 폭이 그대로다.
   protected static Border Band(string name, bool plain = false) {
-    var band = Strip(plain ? Touch : Hue(name), 28, 0, Text(name, 20, plain ? Hue(name) : Dark, true));
+    var band = Strip(plain ? Touch : Hue(name), 28, 0, Text(name, 20, plain ? Tone(name) : Dark, true));
     band.Height = 40;
     return band;
   }
@@ -776,7 +778,7 @@ class Board : Float {
       var now = Text(helper.Now, 14, Fore);
       now.MaxWidth = 420;
       live.Add(() => Say(now, helper.Now));
-      team.Children.Add(Gap(Row(Text("●", 9, Hue(card.Session)), Gap(Text(helper.Session, 14, Hue(card.Session), true), 9), Gap(now, 10)), 0, 2, 0, 2));
+      team.Children.Add(Gap(Row(Text("●", 9, Tone(card.Session)), Gap(Text(helper.Session, 14, Tone(card.Session), true), 9), Gap(now, 10)), 0, 2, 0, 2));
     }
     return team;
   }
@@ -961,7 +963,7 @@ class Board : Float {
     else if (card.Look == Look.Wait) {
       var words = Lines(card.State, 25, Fore, 5);
       words.FontWeight = FontWeights.SemiBold;
-      var left = Text("", 17, Hue(card.Session), true);
+      var left = Text("", 17, Tone(card.Session), true);
       var rest = new ScaleTransform(1, 1);
       Func<double> part = () => Math.Max(0, 1 - card.Beat / (double)Card.WaitMs);
       rest.BeginAnimation(ScaleTransform.ScaleXProperty, new DoubleAnimation(part(), 0, TimeSpan.FromMilliseconds(part() * Card.WaitMs)));
@@ -998,7 +1000,7 @@ class Board : Float {
       var past = new StackPanel();
       if (card.Follower.Helpers.Length > 0) past.Children.Add(Gap(Team(card), 0, 0, 0, 4));
       if (card.Said) past.Children.Add(Lines(card.Follower.Text, 15, Dim, 5));
-      for (var i = 0; i < steps.Length - 1; i++) past.Children.Add(Gap(Row(Text("✓", 14, Hue(card.Session)), Gap(Lines(steps[i], 15, Fore, 2), 10)), 0, 6));
+      for (var i = 0; i < steps.Length - 1; i++) past.Children.Add(Gap(Row(Text("✓", 14, Tone(card.Session)), Gap(Lines(steps[i], 15, Fore, 2), 10)), 0, 6));
       all.Children.Add(Gap(Strip(Ink, 16, 10, past), 0, 0, 0, 3));
     }
     var line = Row(Ringed(card));
@@ -1039,7 +1041,7 @@ class Board : Float {
   void Advise(Panel all, Card card) {
     var text = card.Follower.Suggest;
     if (text == null) return;
-    var strip = Strip(Ink, 16, 8, Row(Text("추천", 14, Hue(card.Session)), Gap(Lines(text, 17, Fore, 2), 12)));
+    var strip = Strip(Ink, 16, 8, Row(Text("추천", 14, Tone(card.Session)), Gap(Lines(text, 17, Fore, 2), 12)));
     strip.HorizontalAlignment = HorizontalAlignment.Left;
     strip.Cursor = Cursors.Hand;
     strip.MouseLeftButtonUp += (s, e) => { e.Handled = true; Taken(text); };
@@ -1052,7 +1054,7 @@ class Board : Float {
     var words = Lines(text, 20, Fore, 8);
     words.FontWeight = FontWeights.SemiBold;
     all.Children.Add(Strip(Ink, 17, 9, Row(words, Gap(Cross(card), 8, 0, -12))));
-    var hint = Gap(Strip(Ink, 16, 6, Row(Text(more ? "▾ 눌러서 전체 보기" : "", 14, Hue(card.Session)), Gap(Text(Hint(card), 14, Dim), more ? 16 : 0))), 0, 3);
+    var hint = Gap(Strip(Ink, 16, 6, Row(Text(more ? "▾ 눌러서 전체 보기" : "", 14, Tone(card.Session)), Gap(Text(Hint(card), 14, Dim), more ? 16 : 0))), 0, 3);
     Advise(all, card);
     all.Children.Add(hint);
     if (more) {
@@ -1081,7 +1083,7 @@ class Board : Float {
       var latest = report && (articleOf != card || article == null || article.VerticalOffset >= article.ScrollableHeight - 1); // 올려서 앞의 말을 읽는 중이 아니면 맨 끝의 새 말을 보여 준다
       var before = report && !latest ? article.VerticalOffset : 0;
       var body = new StackPanel { Background = Touch };
-      Fill(body, text, Hue(card.Session), !report);
+      Fill(body, text, Tone(card.Session), !report);
       body.Children.Add(Gap(new Border { BorderBrush = Gray, BorderThickness = new Thickness(2, 0, 0, 0), Padding = new Thickness(14, 0, 0, 0), Child = Lines(card.Follower.Text, 15, Dim, 5) }, 0, 20));
       article = new ScrollViewer { Content = body, VerticalScrollBarVisibility = ScrollBarVisibility.Hidden, Focusable = false };
       if (latest) article.ScrollToEnd(); else article.ScrollToVerticalOffset(before);
@@ -1089,7 +1091,7 @@ class Board : Float {
     } else ((Panel)article.Parent).Children.Remove(article);
     article.MaxHeight = card == peek ? Math.Max(160, Math.Min(Height * 0.6, Height - rest.Top - 200)) : Height * 0.6;
     all.Children.Add(Gap(article, 0, 12));
-    var more = Text("▾ 마우스 휠로 더 보기", 14, Hue(card.Session));
+    var more = Text("▾ 마우스 휠로 더 보기", 14, Tone(card.Session));
     live.Add(() => more.Visibility = article != null && article.VerticalOffset < article.ScrollableHeight - 1 ? Visibility.Visible : Visibility.Hidden);
     all.Children.Add(Gap(more, 0, 6));
     Advise(all, card);
@@ -1268,7 +1270,7 @@ class Slider : Float {
         var tab = Hold(Band(name, i != at), opens ? null : new[] { items[i].Id.ToString(), name });
         if (i != at && opens) ((TextBlock)tab.Child).Foreground = Fore;
         if (items[i] != null && opens) ((TextBlock)tab.Child).Text = "+ 새 에이전트";
-        if (!opens) Board.One.Ringed(tab, items[i], i == at ? Dark : Hue(name), live);
+        if (!opens) Board.One.Ringed(tab, items[i], i == at ? Dark : Tone(name), live);
         if (IsVisible && lit != at && (i == at || i == lit)) { tab.Background = i == at ? Touch : Hue(name); Tint(tab, i == at ? Hue(name) : Touch); }
         if (i != at) Feel(tab);
         tab.Cursor = Cursors.Hand;
@@ -1278,7 +1280,7 @@ class Slider : Float {
       tabs.Children.Add(stack);
     }
     lit = at;
-    about.Foreground = box.CaretBrush = Hue(at < 0 || items[at] == null ? "" : items[at].Session);
+    about.Foreground = box.CaretBrush = Tone(at < 0 || items[at] == null ? "" : items[at].Session);
     Say(about, at < 0 ? "← → 로 고르세요" : at == 0 && Settings.Ask != "" ? "여기에 질문합니다" + (items[0] == null ? "" : "  ·  " + items[0].Title) : items[at] == null ? (Settings.Direct ? "" : Core.Home + " 세션에 ") + "새 에이전트를 엽니다" : items[at].Title);
   }
   public void Pick(Agent agent) { Pick(items.IndexOf(agent)); }
