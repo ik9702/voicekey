@@ -1229,6 +1229,7 @@ class Slider : Float {
   }
   public void Shut() { Return(); }
   // 목록에서 그 옆의 에이전트. null은 새 세션. 세션마다 있는 "새 에이전트" 칸은 건너뛴다.
+  public bool Has(string session) { return items.Any(a => a != null && a.Id != 0 && a.Session == session); }
   public Agent Beside(string[] target, int step) {
     var index = Math.Max(0, Find(target));
     do index = (index + step + items.Count) % items.Count; while (items[index] != null && items[index].Id == 0);

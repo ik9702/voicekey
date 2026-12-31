@@ -33,6 +33,11 @@ static class Settings {
   public static string Ask { get { return Direct ? "" : Get("ask"); } }
   // 헤드폰 버튼으로 한 말을 받는 에이전트의 이름. 비어 있으면 키로 말할 때와 같은 곳으로 간다.
   public static string Say { get { return Direct ? "" : Get("say"); } }
+  // 헤드폰으로 말하는 동안 짧게 눌러 차례로 바꿀 에이전트들. 음성 에이전트에서 시작하니 적지 않아도 맨 앞에 넣는다. 비어 있으면 모두.
+  public static string[] Turns { get {
+    var names = Get("turns").Split(',').Select(n => n.Trim()).Where(n => n != "").ToArray();
+    return Direct || names.Length == 0 ? new string[0] : (Say == "" ? names : new[] { Say }.Concat(names)).Distinct().ToArray();
+  } }
   public static string Folder { get { return Get("folder", Profile); } }
   public static string Language { get { return Get("language", "ko"); } }
   // API 키는 이 Windows 계정만 풀 수 있게 잠가 둔다.
@@ -143,7 +148,7 @@ static class Shortcut {
 class Setup : Float {
   readonly WrapPanel keys = new WrapPanel();
   readonly TextBlock about = Lines("", 14, Dim, 3), problem = Lines("", 14, Signal, 3);
-  readonly TextBox server = Box(), model = Box(), preview = Box(), language = Box(), home = Box(), folder = Box(), ask = Box(), say = Box(), sayModel = Box();
+  readonly TextBox server = Box(), model = Box(), preview = Box(), language = Box(), home = Box(), folder = Box(), ask = Box(), say = Box(), sayModel = Box(), turns = Box();
   readonly PasswordBox secret = new PasswordBox { FontSize = 16, Foreground = Fore, CaretBrush = Fore, Background = Brushes.Transparent, BorderBrush = Gray, BorderThickness = new Thickness(0, 0, 0, 1), Padding = new Thickness(0, 3, 0, 3) };
   readonly CheckBox login = new CheckBox { Content = "로그인하면 자동으로 켜기", FontSize = 16, Foreground = Fore, Margin = new Thickness(0, 20, 0, 0) };
   readonly CheckBox sound = new CheckBox { Content = "효과음 내기", FontSize = 16, Foreground = Fore, Margin = new Thickness(0, 8, 0, 0) };
@@ -167,7 +172,7 @@ class Setup : Float {
     all.Children.Add(Gap(Row(Press("키 추가", Ink, Fore, Grab), Gap(Press("Copilot 키 추가", Ink, Fore, delegate { Pick(Shortcut.Copilot); }), 6)), 0, 8));
     all.Children.Add(Gap(about, 0, 6));
     all.Children.Add(headset);
-    all.Children.Add(Lines("길게 누르면 듣기 시작하고, 짧게 누르면 보냅니다. 길게 누를 때 음성 비서를 부르는 헤드폰이어야 합니다. 켜고 끌 때 관리자 승인이 필요합니다.", 14, Dim, 3));
+    all.Children.Add(Lines("길게 누르면 듣기 시작하고, 다시 길게 누르면 보냅니다. 듣는 동안 짧게 누르면 받을 에이전트가 바뀝니다. 길게 누를 때 음성 비서를 부르는 헤드폰이어야 합니다. 켜고 끌 때 관리자 승인이 필요합니다.", 14, Dim, 3));
     all.Children.Add(Gap(Text("받아쓰기 서버", 17, Fore, true), 0, 22));
     all.Children.Add(Lines("OpenAI와 같은 방식의 서버면 됩니다(예: https://api.openai.com/v1). 비워 두면 omp의 받아쓰기 설정을 씁니다.", 14, Dim, 3));
     Add(all, "주소", server); Add(all, "API 키", secret); Add(all, "모델", model); Add(all, "말하는 동안 미리 보여 줄 모델 (비우면 끔)", preview); Add(all, "말하는 언어 (ko, en, ja …)", language);
@@ -180,6 +185,7 @@ class Setup : Float {
     Add(session, "헤드폰 버튼으로 말할 때 받을 음성 에이전트 (Tern 탭 이름. 비우면 키로 말할 때와 같은 곳으로)", say);
     Add(session, "음성 에이전트의 모델 (예: anthropic/claude-sonnet-5-6:low. 비우면 omp의 기본 모델)", sayModel);
     session.Children.Add(read);
+    Add(session, "헤드폰 버튼을 짧게 눌러 바꿀 에이전트들 (Tern 탭 이름을 쉼표로 나눠 순서대로. 비우면 모두)", turns);
     all.Children.Add(session);
     tern.Checked += delegate { session.Visibility = Visibility.Visible; Appear(session, 0, -8); Missing(); };
     foreach (var choice in new[] { direct, claude }) choice.Checked += delegate { session.Visibility = Visibility.Collapsed; Missing(); };
@@ -241,7 +247,7 @@ class Setup : Float {
     picked.Clear(); picked.AddRange(Shortcut.Saved);
     Keys();
     server.Text = Settings.Get("server"); secret.Password = Settings.Secret; model.Text = Settings.Get("model"); preview.Text = Settings.Get("preview"); language.Text = Settings.Language;
-    home.Text = Settings.Home; ask.Text = Settings.Get("ask"); say.Text = Settings.Get("say"); sayModel.Text = Settings.Get("sayModel"); read.IsChecked = Settings.Get("read") == "on"; folder.Text = Settings.Folder;
+    home.Text = Settings.Home; ask.Text = Settings.Get("ask"); say.Text = Settings.Get("say"); turns.Text = Settings.Get("turns"); sayModel.Text = Settings.Get("sayModel"); read.IsChecked = Settings.Get("read") == "on"; folder.Text = Settings.Folder;
     login.IsChecked = Settings.First || Settings.AtLogin;
     headset.IsChecked = Headset.On;
     sound.IsChecked = Settings.Get("sound") != "off";
@@ -298,7 +304,7 @@ class Setup : Float {
     Keep(mic, true); Keep(speaker, false);
     Settings.Put("solid", ((int)solid.Value).ToString());
     Settings.Put("fold", ((int)rest.Value).ToString());
-    Settings.Put("home", name); Settings.Put("ask", first); Settings.Put("say", heard); Settings.Put("read", read.IsChecked == true ? "on" : "off"); Settings.Put("sayModel", sayModel.Text.Trim().Replace("\"", "")); Settings.Put("folder", place);
+    Settings.Put("home", name); Settings.Put("ask", first); Settings.Put("say", heard); Settings.Put("turns", turns.Text.Trim()); Settings.Put("read", read.IsChecked == true ? "on" : "off"); Settings.Put("sayModel", sayModel.Text.Trim().Replace("\"", "")); Settings.Put("folder", place);
     try { Settings.Save(); Settings.AtLogin = login.IsChecked == true; }
     catch (Exception error) { problem.Text = "저장하지 못했습니다: " + error.Message; return; }
     KeyHook.Use(Shortcut.Saved);

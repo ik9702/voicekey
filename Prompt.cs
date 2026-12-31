@@ -74,9 +74,21 @@ class Question {
     var line = Tail(File).LastOrDefault(l => l.Contains("\"tool_approval_resolved\"") && l.Contains(Id));
     return line == null ? (bool?)null : line.Contains("\"approved\":true");
   }
-  static string[] Tail(string file) {
+  // 다른 도구와 함께 부른 질문이 아직 열려 있는가. 그 도구가 도는 동안 Tern은 일하는 중이라고만 한다.
+  public static bool Open(string file) {
+    try {
+      if (!System.IO.File.Exists(file)) return false; // omp가 아니거나 갓 열어 아직 기록이 없다
+      var lines = Tail(file, 256 << 10);
+      var at = Array.FindLastIndex(lines, l => l.Contains("\"tool_execution_start\"") && l.Contains("\"toolName\":\"ask\""));
+      if (at < 0) return false;
+      var id = Regex.Match(lines[at], "\"toolCallId\":\"([^\"]+)\"").Groups[1].Value;
+      // 새로 온 말이나 답이 뒤에 있으면 끝난 질문이다
+      return !lines.Skip(at + 1).Any(l => l.Contains("\"role\":\"toolResult\"") && l.Contains(id) || l.Contains("\"role\":\"user\"") || l.Contains("\"role\":\"assistant\""));
+    } catch (IOException) { return false; }
+  }
+  static string[] Tail(string file, int most = 4 << 20) {
     using (var stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete)) {
-      stream.Position = Math.Max(0, stream.Length - (4 << 20));
+      stream.Position = Math.Max(0, stream.Length - most);
       using (var reader = new StreamReader(stream, Encoding.UTF8)) return reader.ReadToEnd().Split('\n');
     }
   }
