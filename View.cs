@@ -895,6 +895,7 @@ class Board : Float {
   void Render() {
     var reading = Opened;
     KeyHook.Reading(reading == null ? null : Tuple.Create(reading, reading.Follower.Answer)); // 같은 카드라도 새 답이 오면 새로 뜬 것이다
+    KeyHook.More = false;
     var seen = IsVisible;
     var was = Motion && seen ? drawn.Select(d => new Seen(d.Key, (FrameworkElement)d.Value, all)).ToList() : new List<Seen>();
     var spots = Motion && seen ? round.ToDictionary(d => d.Key, d => Spot(d.Value)) : new Dictionary<Card, Point>();
@@ -923,6 +924,7 @@ class Board : Float {
     var open = shown.Contains(selected) && selected.Follower != null && selected.Follower.Answer != null;
     var more = false;
     var brief = open && !selected.Full ? Brief(selected.Follower.Answer, out more) : null;
+    KeyHook.More = brief != null && more;
     var full = open && brief == null;
     // 펼친 답은 언제나 원래 자리의 맨 위에 둔다. 옮겨 둔 자막도 제자리로 돌리고, 그 뒤에 다시 옮기는 것은 그대로 둔다.
     if (open) shown = shown.OrderBy(c => c != selected).ToArray();
@@ -1131,12 +1133,18 @@ class Board : Float {
     var words = Lines(text, 20, Fore, 8);
     words.FontWeight = FontWeights.SemiBold;
     body.Children.Add(words);
-    var all = Frame(card, body, Text(more ? "▾ 눌러서 전체 보기" : "", 14, Hue(card.Session)));
+    var all = Frame(card, body, Text(more ? "▾ 누르거나 ↓ 키로 전체 보기" : "", 14, Hue(card.Session)));
     if (more) {
       all.Cursor = Cursors.Hand;
-      all.MouseLeftButtonUp += delegate { card.Full = true; Render(); };
+      all.MouseLeftButtonUp += delegate { Whole(); };
     }
     return all;
+  }
+  // 줄여서 보여 주던 답을 전부 펼친다
+  public void Whole() {
+    if (selected == null || !selected.Answered) return;
+    selected.Full = true;
+    Render();
   }
 
   string Hint(Card card) { return card == peek ? "누르면 펼쳐 두기" : "타자를 치면 이어 쓰기  ·  Enter " + (Next(card) == null ? "닫기" : "다음 답변") + (card.Follower.Suggest == null ? "" : "  ·  꾹 누르면 추천 쓰기"); }

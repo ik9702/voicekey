@@ -1179,6 +1179,7 @@ class App : Form {
       () => BeginInvoke((Action)Cancel),
       step => BeginInvoke((Action)(() => Aim(step))),
       pressed => BeginInvoke((Action)(() => Close(pressed))),
+      () => BeginInvoke((Action)Board.One.Whole),
       () => BeginInvoke((Action)Write));
     Headset.Listen(testWav == null ? "VoiceKey.Headset" : "VoiceKeyTest.Headset", () => BeginInvoke((Action)Talk),
       () => BeginInvoke((Action)(() => { if (hands) Aim(1); })));
@@ -1503,6 +1504,8 @@ class KeyHook {
   static long typed;
   static IntPtr draft; // 글자를 치고 아직 Enter를 누르지 않은 창
   bool eating; // 받은 Enter를 뗄 때까지 반복 신호도 삼킨다
+  public static volatile bool More; // 줄여서 보여 주는 답변이 떠 있다. ↓를 Enter와 같은 조건으로 받아 전부 펼친다
+  bool lowering; // 받은 ↓를 뗄 때까지
   public static void Reading(object now) {
     if (Equals(now, answer)) return;
     front = Own() ? IntPtr.Zero : GetForegroundWindow();
@@ -1572,7 +1575,7 @@ class KeyHook {
   [StructLayout(LayoutKind.Sequential)] struct Spot { public int X, Y; }
   [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(Spot at);
 
-  public KeyHook(Action down, Action<long> up, Action cancel, Action<int> side, Action<bool> enter, Action write) {
+  public KeyHook(Action down, Action<long> up, Action cancel, Action<int> side, Action<bool> enter, Action whole, Action write) {
     var since = new Stopwatch();
     proc = (int code, IntPtr message, ref Key key) => {
       if (code < 0 || key.Extra == Again) return CallNextHookEx(IntPtr.Zero, code, message, ref key);
@@ -1600,6 +1603,10 @@ class KeyHook {
       if (key.Code == 0x0D && (key.Flags & 0x10) == 0) {
         if (eating) { eating = pressed; if (!pressed) enter(false); return (IntPtr)1; }
         if (pressed && Volatile.Read(ref answer) != null && Idle && Pressed() == 0 && !Own()) { eating = true; enter(true); return (IntPtr)1; }
+      }
+      if (key.Code == 0x28 && (key.Flags & 0x10) == 0) {
+        if (lowering) { lowering = pressed; return (IntPtr)1; }
+        if (pressed && More && Idle && Pressed() == 0 && !Own()) { lowering = true; More = false; whole(); return (IntPtr)1; }
       }
       if (pressed && key.Code != Mask && Shortcut.Modifier(key.Code) == 0) {
         typed = DateTime.UtcNow.Ticks;
