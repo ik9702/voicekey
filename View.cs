@@ -725,6 +725,8 @@ class Board : Float {
   }
   // 알약에서 이름으로 보여 줄 에이전트인가. 펼쳐서 보여 준 답도 접힌 뒤 1분쯤은 이름으로 남는다.
   static bool Fresh(Card card) { return card.Look != Look.Work ? card.Unread || card.Age < Card.Rest + 60 : Feeling(card) == Mood.Ask; }
+  string said = ""; // 알약에 마지막으로 적은 "몇 명 작업 중". 바뀐 뒤 10초만 보이고 접힌다
+  DateTime saidAt;
   // 동그라미와 이름 조각을 제자리에 나누어 놓고, 알약의 폭을 부드럽게 맞춘다
   void Settle() {
     var wide = isle.Visibility == Visibility.Visible ? pill.ActualWidth : 38;
@@ -744,6 +746,8 @@ class Board : Float {
     }
     var busy = round.Keys.Count(c => !Fresh(c) && c.Look == Look.Work);
     var text = dots.Children.Count == 0 ? "" : busy > 0 ? busy + "명 작업 중" : dots.Children.Count + "명 끝남";
+    if (text != said) { said = text; saidAt = DateTime.UtcNow; }
+    if ((DateTime.UtcNow - saidAt).TotalSeconds > 10) text = "";
     if (text != count.Text) { count.Text = text; count.Margin = new Thickness(text == "" ? 0 : 8, 0, text == "" ? 0 : 8, 0); changed = true; }
     if (!changed) return;
     isle.Visibility = round.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
