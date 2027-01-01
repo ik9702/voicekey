@@ -1308,7 +1308,7 @@ class App : Form {
       } catch (Exception) { cut = false; rest = 1000; }
     }
   }
-  // 말하는 동안 받을 에이전트를 옆으로 바꾼다
+  // 말하는 동안 받을 에이전트를 옆으로 바꾼다. 기본 에이전트를 정해 두었으면 ←는 어디서든 그 에이전트로 간다.
   void Aim(int step) {
     if (!recording || card == null) return;
     var names = hands && !joining ? Settings.Turns : new string[0];
@@ -1319,14 +1319,14 @@ class App : Form {
       Sound.Name(card.Session);
       return;
     }
-    var next = slider.Beside(card.Target, step);
+    var next = step < 0 && Settings.Ask != "" ? slider.Beside(null, 0) : slider.Beside(card.Target, step);
     if (joining) slider.Pick(next); else if (!hands || Settings.Say == "") Core.Choose(next);
     var was = card.Target;
     card.Target = next == null ? null : new[] { next.Id.ToString(), next.Session };
     card.Session = next == null ? Slider.NewName : next.Session;
     Board.One.Changed(card);
     if (hands) Sound.Name(card.Session); // 키로 말할 때는 화면을 보고 있다
-    else if (was == null ? next != null : next == null || was[1] != next.Session || was[0] != "" && was[0] != card.Target[0]) Again();
+    else if (was == null ? next != null && next.Session != Settings.Ask : next == null || was[1] != next.Session || was[0] != "" && was[0] != card.Target[0]) Again();
   }
   // 받을 에이전트가 바뀌면 그때까지 한 말은 버리고 처음부터 다시 듣는다.
   void Again() {
