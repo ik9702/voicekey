@@ -20,7 +20,7 @@ using System.Web.Script.Serialization;
 using System.Windows.Forms;
 using Json = System.Collections.Generic.Dictionary<string, object>;
 
-[assembly: System.Reflection.AssemblyVersion("1.8.1")] // 배포할 때 태그(v1.6.0)와 같게 올린다. 다르면 업데이트가 받은 파일을 거절한다.
+[assembly: System.Reflection.AssemblyVersion("1.9.0")] // 배포할 때 태그(v1.6.0)와 같게 올린다. 다르면 업데이트가 받은 파일을 거절한다.
 
 // Group은 Tern 세션 이름, Session은 그 안에서 이 에이전트만의 이름("세션 이름" 또는 "세션 이름 번호")
 class Agent { public string Session, Group, Title, Program; public long Id; }
