@@ -430,7 +430,7 @@ class Board : Float {
   // 오래 일하는 에이전트와 읽고 지나간 답은 화면 위 가운데의 검은 알약에 작은 동그라미로 모인다. 에이전트마다 따로 오간다.
   // 새 답이 있거나 내 답을 기다리는 에이전트는 동그라미 대신 이름이 적힌 조각(news)이 된다.
   readonly StackPanel dots = new StackPanel { Orientation = Orientation.Horizontal }, news = new StackPanel { Orientation = Orientation.Horizontal };
-  readonly TextBlock count = Text("", 15, Fore);
+  readonly TextBlock doing = Text("", 15, Fore);
   readonly Border pill = new Border { Background = Brushes.Black, CornerRadius = new CornerRadius(19) }; // 폭이 따로 움직이므로 내용을 담지 않고 뒤에 깐다
   readonly Grid isle = new Grid { Height = 38, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 4, 0, 0), Background = Touch, Visibility = Visibility.Collapsed };
   readonly Dictionary<Card, Grid> round = new Dictionary<Card, Grid>();
@@ -464,7 +464,8 @@ class Board : Float {
     root.Children.Add(ghosts);
     root.RenderTransform = shift;
     isle.Children.Add(pill);
-    isle.Children.Add(Gap(Row(dots, count, news), 5, 0, 5));
+    doing.MaxWidth = 440; doing.Margin = new Thickness(8, 0, 8, 0);
+    isle.Children.Add(Gap(Row(dots, doing, news), 5, 0, 5));
     foreach (var layer in new UIElement[] { root, flights, isle, tip }) all.Children.Add(layer);
     Content = all;
     timer.Tick += delegate { Tick(); };
@@ -725,8 +726,11 @@ class Board : Float {
   }
   // 알약에서 이름으로 보여 줄 에이전트인가. 펼쳐서 보여 준 답도 접힌 뒤 1분쯤은 이름으로 남는다.
   static bool Fresh(Card card) { return card.Look != Look.Work ? card.Unread || card.Age < Card.Rest + 60 : Feeling(card) == Mood.Ask; }
-  string said = ""; // 알약에 마지막으로 적은 "몇 명 작업 중". 바뀐 뒤 10초만 보이고 접힌다
+  // 알약에는 일하는 에이전트가 지금 하는 일을 계속 적는다. 여럿이면 마지막으로 바뀐 것에 이름을 붙인다. 모두 끝났으면 몇 명 끝났는지 10초만 적는다.
+  string said = "";
   DateTime saidAt;
+  Card speaker;
+  Dictionary<Card, string> tasks = new Dictionary<Card, string>();
   // 동그라미와 이름 조각을 제자리에 나누어 놓고, 알약의 폭을 부드럽게 맞춘다
   void Settle() {
     var wide = isle.Visibility == Visibility.Visible ? pill.ActualWidth : 38;
@@ -744,11 +748,21 @@ class Board : Float {
         side.Children.Add(dot);
       }
     }
-    var busy = round.Keys.Count(c => !Fresh(c) && c.Look == Look.Work);
-    var text = dots.Children.Count == 0 ? "" : busy > 0 ? busy + "명 작업 중" : dots.Children.Count + "명 끝남";
-    if (text != said) { said = text; saidAt = DateTime.UtcNow; }
-    if ((DateTime.UtcNow - saidAt).TotalSeconds > 10) text = "";
-    if (text != count.Text) { count.Text = text; count.Margin = new Thickness(text == "" ? 0 : 8, 0, text == "" ? 0 : 8, 0); changed = true; }
+    var busy = round.Keys.Where(c => !Fresh(c) && c.Look == Look.Work).ToDictionary(c => c, c => c.Now);
+    string before;
+    speaker = busy.Keys.FirstOrDefault(c => !tasks.TryGetValue(c, out before) || before != busy[c]) ?? (speaker != null && busy.ContainsKey(speaker) ? speaker : busy.Keys.FirstOrDefault());
+    tasks = busy;
+    var name = speaker != null && dots.Children.Count > 1 ? speaker.Session + "  " : "";
+    var text = speaker != null ? busy[speaker] : dots.Children.Count == 0 ? "" : dots.Children.Count + "명 끝남";
+    if (name + text != said) {
+      said = name + text; saidAt = DateTime.UtcNow;
+      doing.Inlines.Clear();
+      if (name != "") doing.Inlines.Add(new System.Windows.Documents.Run(name) { Foreground = Hue(speaker.Session), FontWeight = FontWeights.Bold });
+      doing.Inlines.Add(new System.Windows.Documents.Run(text));
+      changed = true;
+    }
+    var show = text != "" && (speaker != null || (DateTime.UtcNow - saidAt).TotalSeconds <= 10);
+    if (show != (doing.Visibility == Visibility.Visible)) { doing.Visibility = show ? Visibility.Visible : Visibility.Collapsed; changed = true; }
     if (!changed) return;
     isle.Visibility = round.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
     var row = (UIElement)isle.Children[1];
