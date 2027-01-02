@@ -726,7 +726,7 @@ class Board : Float {
   }
   // 알약에서 이름으로 보여 줄 에이전트인가. 펼쳐서 보여 준 답도 접힌 뒤 1분쯤은 이름으로 남는다.
   static bool Fresh(Card card) { return card.Look != Look.Work ? card.Unread || card.Age < Card.Rest + 60 : Feeling(card) == Mood.Ask; }
-  // 알약에는 일하는 에이전트가 지금 하는 일을 계속 적는다. 여럿이면 마지막으로 바뀐 것에 이름을 붙인다. 모두 끝났으면 몇 명 끝났는지 10초만 적는다.
+  // 알약에는 일하는 에이전트가 지금 하는 일을, 모두 끝났으면 몇 명 끝났는지 적는다. 여럿이면 마지막으로 바뀐 것에 이름을 붙인다. 바뀐 뒤 10초만 보이고 접힌다.
   string said = "";
   DateTime saidAt;
   Card speaker;
@@ -761,7 +761,7 @@ class Board : Float {
       doing.Inlines.Add(new System.Windows.Documents.Run(text));
       changed = true;
     }
-    var show = text != "" && (speaker != null || (DateTime.UtcNow - saidAt).TotalSeconds <= 10);
+    var show = text != "" && (DateTime.UtcNow - saidAt).TotalSeconds <= 10;
     if (show != (doing.Visibility == Visibility.Visible)) { doing.Visibility = show ? Visibility.Visible : Visibility.Collapsed; changed = true; }
     if (!changed) return;
     isle.Visibility = round.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
